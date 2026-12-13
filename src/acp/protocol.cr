@@ -186,6 +186,51 @@ module ACP
         extract_models_from_legacy_field
       end
 
+      # Returns the `configOptions` ID for the reasoning / `thought_level` selector, if advertised.
+      def thought_level_config_id : String?
+        find_thought_level_option.try(&.id)
+      end
+
+      # Extracts available reasoning / `thought_level` choices from `configOptions`.
+      def extract_thought_levels : Array(ConfigChoice)
+        opt = find_thought_level_option
+        return [] of ConfigChoice unless opt
+
+        raw_choices = opt.options
+        return [] of ConfigChoice unless raw_choices
+
+        current = opt.current_value
+        result = [] of ConfigChoice
+        raw_choices.each do |entry|
+          if group_opts = entry["options"]?.try(&.as_a?)
+            group_opts.each { |choice| append_config_choice(result, choice, current) }
+          else
+            append_config_choice(result, entry, current)
+          end
+        end
+        result
+      end
+
+      private def find_thought_level_option : SessionConfigOption?
+        opts = @config_options
+        return nil unless opts
+
+        opts.find { |opt| opt.category == "thought_level" } ||
+          opts.find { |opt| opt.id == "thought_level" || opt.id == "reasoning" || opt.id == "reasoning_effort" }
+      end
+
+      private def append_config_choice(result : Array(ConfigChoice), choice : JSON::Any, current : String?) : Nil
+        val = choice["value"]?.try(&.as_s?)
+        return if val.nil? || val.empty?
+
+        result << ConfigChoice.new(
+          value: val,
+          name: choice["name"]?.try(&.as_s?),
+          description: choice["description"]?.try(&.as_s?),
+          current: val == current
+        )
+      end
+
       private def extract_models_from_config_options : Array(ModelInfo)
         opts = @config_options
         return [] of ModelInfo unless opts
@@ -398,11 +443,37 @@ module ACP
       end
     end
 
+    struct SetConfigOptionParams
+      include JSON::Serializable
+
+      @[JSON::Field(key: "sessionId")]
+      getter session_id : String
+
+      @[JSON::Field(key: "configId")]
+      getter config_id : String
+
+      getter value : String
+
+      def initialize(@session_id : String, @config_id : String, @value : String)
+      end
+    end
+
+    struct SetConfigOptionResult
+      include JSON::Serializable
+
+      @[JSON::Field(key: "configOptions", emit_null: false)]
+      getter config_options : Array(SessionConfigOption)?
+
+      def initialize(@config_options : Array(SessionConfigOption)? = nil)
+      end
+    end
+
     # Client -> Agent methods & notifications
-    INITIALIZE     = JSON::RPC::Method(InitializeParams, InitializeResult).new("initialize")
-    SESSION_NEW    = JSON::RPC::Method(SessionNewParams, SessionNewResult).new("session/new")
-    SESSION_PROMPT = JSON::RPC::Method(SessionPromptParams, SessionPromptResult).new("session/prompt")
-    SESSION_CANCEL = JSON::RPC::NotificationSpec(SessionCancelParams).new("session/cancel")
+    INITIALIZE        = JSON::RPC::Method(InitializeParams, InitializeResult).new("initialize")
+    SESSION_NEW       = JSON::RPC::Method(SessionNewParams, SessionNewResult).new("session/new")
+    SESSION_PROMPT    = JSON::RPC::Method(SessionPromptParams, SessionPromptResult).new("session/prompt")
+    SET_CONFIG_OPTION = JSON::RPC::Method(SetConfigOptionParams, SetConfigOptionResult).new("session/set_config_option")
+    SESSION_CANCEL    = JSON::RPC::NotificationSpec(SessionCancelParams).new("session/cancel")
 
     # Agent -> Client reverse request & streaming notification
     REQUEST_PERMISSION = JSON::RPC::Method(PermissionRequestParams, PermissionResponseResult).new("session/request_permission")

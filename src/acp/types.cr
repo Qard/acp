@@ -71,6 +71,32 @@ module ACP
     end
   end
 
+  # A selectable option (e.g. a reasoning / `thought_level` choice) from ACP `configOptions`.
+  struct ConfigChoice
+    getter value : String
+    getter name : String
+    getter description : String?
+    getter? current : Bool
+
+    def initialize(
+      @value : String,
+      name : String? = nil,
+      @description : String? = nil,
+      @current : Bool = false,
+    )
+      @name = name || @value
+    end
+  end
+
+  # Combined model and reasoning-level options discovered from an ACP agent in one handshake.
+  struct SessionOptions
+    getter models : Array(ModelInfo)
+    getter thought_levels : Array(ConfigChoice)
+
+    def initialize(@models : Array(ModelInfo), @thought_levels : Array(ConfigChoice))
+    end
+  end
+
   # Standard ACP stop reasons returned at the end of a `session/prompt` turn.
   enum StopReason
     EndTurn

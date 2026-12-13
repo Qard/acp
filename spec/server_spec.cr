@@ -204,23 +204,40 @@ describe ACP::Server do
     progress_notes.any?(&.includes?("missing_tool (failed)")).should be_true
   end
 
-  it "lists models advertised by an ACP::Agent via Client#list_models_on_transport" do
+  it "lists models and thought_levels and applies reasoning_level via session/set_config_option" do
     client_t, server_t = JSON::RPC::Transports::Memory.pair
     server = ACP::Server.new(MultiModelAgent.new)
     spawn { server.serve(server_t) }
 
     client = ACP::Client.new("multi-model", "multi-model")
-    models = client.list_models_on_transport(client_t)
+    opts = client.list_session_options_on_transport(client_t)
 
-    models.size.should eq(2)
-    models[0].id.should eq("fast-1")
-    models[0].name.should eq("Fast 1")
-    models[0].description.should eq("Low latency")
-    models[0].current?.should be_false
+    opts.models.size.should eq(2)
+    opts.models[0].id.should eq("fast-1")
+    opts.models[0].name.should eq("Fast 1")
+    opts.models[0].description.should eq("Low latency")
+    opts.models[0].current?.should be_false
 
-    models[1].id.should eq("pro-2")
-    models[1].name.should eq("Pro 2")
-    models[1].current?.should be_true
+    opts.models[1].id.should eq("pro-2")
+    opts.models[1].name.should eq("Pro 2")
+    opts.models[1].current?.should be_true
+
+    opts.thought_levels.map(&.value).should eq(["low", "medium", "high"])
+    opts.thought_levels[1].current?.should be_true
+
+    # Pass reasoning_level through run_on_transport
+    client_t2, server_t2 = JSON::RPC::Transports::Memory.pair
+    agent2 = MultiModelAgent.new
+    spawn { ACP::Server.new(agent2).serve(server_t2) }
+
+    res = client.run_on_transport(
+      client_t2,
+      system_prompt: "",
+      user_prompt: "think hard",
+      work_dir: Dir.current,
+      reasoning_level: "high"
+    )
+    res.text.should eq("reasoning=high")
   end
 
   it "extracts models from grouped configOptions and legacy models.availableModels" do
@@ -280,7 +297,16 @@ class MultiModelAgent
     ]
   end
 
+  def available_thought_levels : Array(ACP::ConfigChoice)
+    [
+      ACP::ConfigChoice.new("low", name: "Low"),
+      ACP::ConfigChoice.new("medium", name: "Medium", current: true),
+      ACP::ConfigChoice.new("high", name: "High"),
+    ]
+  end
+
   def prompt(session : ACP::Session, prompt : Array(ACP::Protocol::PromptContent)) : ACP::StopReason
+    session.send_text("reasoning=#{session.reasoning_level}")
     ACP::StopReason::EndTurn
   end
 end

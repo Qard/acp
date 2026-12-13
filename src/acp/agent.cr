@@ -68,6 +68,21 @@ module ACP
       models.find(&.current?).try(&.id) || models.first?.try(&.id)
     end
 
+    # Reasoning / `thought_level` choices advertised in `session/new` (`configOptions`).
+    def available_thought_levels : Array(ConfigChoice)
+      [] of ConfigChoice
+    end
+
+    # Default reasoning / `thought_level` for new sessions.
+    def default_thought_level : String?
+      levels = available_thought_levels
+      levels.find(&.current?).try(&.value) || levels.first?.try(&.value)
+    end
+
+    # Lifecycle hook invoked when the client calls `session/set_config_option`.
+    def on_config_option(session : Session, config_id : String, value : String) : Nil
+    end
+
     # Lifecycle hook invoked when `session/cancel` arrives (`session.cancelled?` is already `true`).
     def on_cancel(session : Session) : Nil
     end

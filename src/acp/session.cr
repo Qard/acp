@@ -13,6 +13,7 @@ module ACP
     getter cwd : String
     getter mcp_servers : Array(Protocol::MCPServerEntry)
     getter model : String?
+    property reasoning_level : String?
     getter connection : JSON::RPC::Connection
 
     @cancelled = Atomic(Bool).new(false)
@@ -24,6 +25,7 @@ module ACP
       @connection : JSON::RPC::Connection,
       @mcp_servers : Array(Protocol::MCPServerEntry) = [] of Protocol::MCPServerEntry,
       @model : String? = nil,
+      @reasoning_level : String? = nil,
     )
     end
 

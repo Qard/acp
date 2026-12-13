@@ -99,12 +99,12 @@ module ACP
       end
     end
 
-    # Lists models advertised by the ACP agent over any `JSON::RPC::Transport`
-    # by running `initialize` + `session/new` and reading `configOptions` / `models`.
-    def list_models_on_transport(
+    # Lists models and reasoning (`thought_level`) options advertised by the ACP agent
+    # in a single `initialize` + `session/new` handshake over any `JSON::RPC::Transport`.
+    def list_session_options_on_transport(
       transport : JSON::RPC::Transport,
       work_dir : String = Dir.current,
-    ) : Array(ModelInfo)
+    ) : SessionOptions
       conn = JSON::RPC::Connection.new(transport)
       conn.handle(Protocol::REQUEST_PERMISSION) { |params| default_permission_response(params) }
       conn.start
@@ -116,24 +116,27 @@ module ACP
         sess_res = call_step("session/new") do
           conn.call(Protocol::SESSION_NEW, Protocol::SessionNewParams.new(cwd: work_dir))
         end
-        sess_res.extract_models
+        SessionOptions.new(
+          models: sess_res.extract_models,
+          thought_levels: sess_res.extract_thought_levels
+        )
       ensure
         conn.close
       end
     end
 
-    # Lists models advertised by the ACP agent over an IO stream pair.
-    def list_models_on_streams(
+    # Lists models and reasoning (`thought_level`) options over an IO stream pair.
+    def list_session_options_on_streams(
       to_agent : IO,
       from_agent : IO,
       work_dir : String = Dir.current,
-    ) : Array(ModelInfo)
-      list_models_on_transport(JSON::RPC::Transports::Line.new(from_agent, to_agent), work_dir: work_dir)
+    ) : SessionOptions
+      list_session_options_on_transport(JSON::RPC::Transports::Line.new(from_agent, to_agent), work_dir: work_dir)
     end
 
-    # Spawns the local ACP adapter, queries its advertised models via `initialize` + `session/new`,
-    # and terminates the subprocess cleanly.
-    def list_models(work_dir : String = Dir.current) : Array(ModelInfo)
+    # Spawns the local ACP adapter, queries its advertised models and reasoning levels
+    # in a single handshake, and terminates the subprocess cleanly.
+    def list_session_options(work_dir : String = Dir.current) : SessionOptions
       in_r, in_w = IO.pipe
       out_r, out_w = IO.pipe
       stderr_buf = IO::Memory.new
@@ -141,7 +144,7 @@ module ACP
       proc = spawn_adapter(work_dir, in_r, out_w, stderr_buf)
 
       begin
-        list_models_on_streams(in_w, out_r, work_dir: work_dir)
+        list_session_options_on_streams(in_w, out_r, work_dir: work_dir)
       rescue ex
         tail = stderr_buf.to_s.strip
         if tail.empty?
@@ -152,6 +155,51 @@ module ACP
       ensure
         cleanup_process(proc, in_w, out_r)
       end
+    end
+
+    # Lists models advertised by the ACP agent over any `JSON::RPC::Transport`.
+    def list_models_on_transport(
+      transport : JSON::RPC::Transport,
+      work_dir : String = Dir.current,
+    ) : Array(ModelInfo)
+      list_session_options_on_transport(transport, work_dir: work_dir).models
+    end
+
+    # Lists models advertised by the ACP agent over an IO stream pair.
+    def list_models_on_streams(
+      to_agent : IO,
+      from_agent : IO,
+      work_dir : String = Dir.current,
+    ) : Array(ModelInfo)
+      list_session_options_on_streams(to_agent, from_agent, work_dir: work_dir).models
+    end
+
+    # Spawns the local ACP adapter, queries its advertised models via `initialize` + `session/new`,
+    # and terminates the subprocess cleanly.
+    def list_models(work_dir : String = Dir.current) : Array(ModelInfo)
+      list_session_options(work_dir: work_dir).models
+    end
+
+    # Lists reasoning (`thought_level`) choices advertised by the ACP agent over any `JSON::RPC::Transport`.
+    def list_thought_levels_on_transport(
+      transport : JSON::RPC::Transport,
+      work_dir : String = Dir.current,
+    ) : Array(ConfigChoice)
+      list_session_options_on_transport(transport, work_dir: work_dir).thought_levels
+    end
+
+    # Lists reasoning (`thought_level`) choices over an IO stream pair.
+    def list_thought_levels_on_streams(
+      to_agent : IO,
+      from_agent : IO,
+      work_dir : String = Dir.current,
+    ) : Array(ConfigChoice)
+      list_session_options_on_streams(to_agent, from_agent, work_dir: work_dir).thought_levels
+    end
+
+    # Spawns the local ACP adapter and returns its advertised reasoning (`thought_level`) choices.
+    def list_thought_levels(work_dir : String = Dir.current) : Array(ConfigChoice)
+      list_session_options(work_dir: work_dir).thought_levels
     end
 
     private def spawn_adapter(work_dir : String, input : IO, output : IO, stderr : IO) : Process
@@ -195,6 +243,7 @@ module ACP
       work_dir : String,
       mcp_servers : Array(MCPServerConfig) = [] of MCPServerConfig,
       model : String? = nil,
+      reasoning_level : String? = nil,
       progress : ProgressCallback? = nil,
       permission_handler : PermissionHandler? = nil,
     ) : RunResult
@@ -229,6 +278,16 @@ module ACP
           conn.call(Protocol::SESSION_NEW, Protocol::SessionNewParams.new(cwd: work_dir, mcp_servers: entries, model: model))
         end
 
+        # 2b. Optional reasoning_level via session/set_config_option
+        if level = reasoning_level
+          trimmed = level.strip
+          if !trimmed.empty? && (config_id = sess_res.thought_level_config_id)
+            call_step("session/set_config_option") do
+              conn.call(Protocol::SET_CONFIG_OPTION, Protocol::SetConfigOptionParams.new(sess_res.session_id, config_id, trimmed))
+            end
+          end
+        end
+
         # 3. session/prompt
         progress.try(&.call("ACP (#{@name}): running prompt…", nil))
         full_text = system_prompt.empty? ? user_prompt : "#{system_prompt}\n\n---\n\n#{user_prompt}"
@@ -260,6 +319,7 @@ module ACP
       work_dir : String,
       mcp_servers : Array(MCPServerConfig) = [] of MCPServerConfig,
       model : String? = nil,
+      reasoning_level : String? = nil,
       progress : ProgressCallback? = nil,
       permission_handler : PermissionHandler? = nil,
     ) : RunResult
@@ -271,6 +331,7 @@ module ACP
         work_dir: work_dir,
         mcp_servers: mcp_servers,
         model: model,
+        reasoning_level: reasoning_level,
         progress: progress,
         permission_handler: permission_handler
       )
@@ -283,6 +344,7 @@ module ACP
       work_dir : String,
       mcp_servers : Array(MCPServerConfig) = [] of MCPServerConfig,
       model : String? = nil,
+      reasoning_level : String? = nil,
       progress : ProgressCallback? = nil,
       permission_handler : PermissionHandler? = nil,
     ) : RunResult
@@ -304,7 +366,7 @@ module ACP
       out_w.close
 
       begin
-        res = run_on_streams(in_w, out_r, system_prompt, user_prompt, work_dir, mcp_servers, model, progress, permission_handler)
+        res = run_on_streams(in_w, out_r, system_prompt, user_prompt, work_dir, mcp_servers, model, reasoning_level, progress, permission_handler)
         in_w.close
         out_r.close
         proc.terminate rescue nil
