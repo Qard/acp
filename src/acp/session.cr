@@ -1,4 +1,5 @@
 require "json-rpc"
+require "llm-tool"
 require "./protocol"
 
 module ACP
@@ -15,6 +16,7 @@ module ACP
     getter connection : JSON::RPC::Connection
 
     @cancelled = Atomic(Bool).new(false)
+    @next_tool_call_id = Atomic(Int64).new(0_i64)
 
     def initialize(
       @id : String,
@@ -106,6 +108,50 @@ module ACP
       end
     end
 
+    # Invokes an `LLM::Tool` while automatically streaming `tool_call` ("running")
+    # and `tool_call_update` ("completed" or "failed") notifications to the client.
+    def invoke_tool(
+      tool : LLM::Tool,
+      arguments : Hash(String, JSON::Any) | String = {} of String => JSON::Any,
+      *,
+      tool_call_id : String? = nil,
+      title : String? = nil,
+    ) : LLM::ToolResult
+      call_id = tool_call_id || next_tool_call_id
+      label = title || tool.name
+      tool_call(call_id, title: label, status: "running")
+
+      result = begin
+        tool.invoke(arguments)
+      rescue ex
+        LLM::ToolResult.error("Tool '#{tool.name}' error: #{ex.message}")
+      end
+
+      status = result.is_error? ? "failed" : "completed"
+      tool_call_update(call_id, title: label, status: status)
+      result
+    end
+
+    # Looks up and invokes a tool by name from an `LLM::ToolRegistry` while automatically
+    # streaming `tool_call` ("running") and `tool_call_update` ("completed" or "failed").
+    def invoke_tool(
+      registry : LLM::ToolRegistry,
+      name : String,
+      arguments : Hash(String, JSON::Any) | String = {} of String => JSON::Any,
+      *,
+      tool_call_id : String? = nil,
+      title : String? = nil,
+    ) : LLM::ToolResult
+      call_id = tool_call_id || next_tool_call_id
+      label = title || name
+      tool_call(call_id, title: label, status: "running")
+
+      result = registry.invoke(name, arguments)
+      status = result.is_error? ? "failed" : "completed"
+      tool_call_update(call_id, title: label, status: status)
+      result
+    end
+
     # Sends a reverse `session/request_permission` JSON-RPC request to the client
     # and awaits the client's typed decision.
     def request_permission(
@@ -115,6 +161,10 @@ module ACP
     ) : Protocol::PermissionResponseResult
       params = Protocol::PermissionRequestParams.new(options: options, session_id: @id)
       @connection.call(Protocol::REQUEST_PERMISSION, params, timeout: timeout)
+    end
+
+    private def next_tool_call_id : String
+      "#{@id}-tool-#{@next_tool_call_id.add(1_i64) + 1_i64}"
     end
   end
 end

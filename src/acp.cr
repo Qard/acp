@@ -1,4 +1,5 @@
 require "json-rpc"
+require "llm-tool"
 require "./acp/version"
 require "./acp/types"
 require "./acp/protocol"

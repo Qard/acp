@@ -4,3 +4,7 @@ shards:
     git: https://github.com/qard/json-rpc.git
     version: 0.1.0+git.commit.8cd773f33193a089c34f0b44ea931c9e63356be9
 
+  llm-tool:
+    git: https://github.com/qard/llm-tool.git
+    version: 0.1.0+git.commit.e67d5c9dd8ef9411dc3ec03cd73b8966e446481d
+

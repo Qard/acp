@@ -46,3 +46,5 @@ end
 
 ACP::Server.new(MyAgent.new).run_stdio
 ```
+
+`ACP::Session#invoke_tool` also integrates directly with [llm-tool](https://github.com/Qard/llm-tool) (`LLM::Tool` and `LLM::ToolRegistry`), automatically emitting `tool_call` (`running`) and `tool_call_update` (`completed` / `failed`) notifications around tool execution.

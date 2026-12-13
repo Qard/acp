@@ -14,5 +14,7 @@ crystal: ">= 1.15.0"
 dependencies:
   json-rpc:
     github: Qard/json-rpc
+  llm-tool:
+    github: Qard/llm-tool
 
 license: MIT

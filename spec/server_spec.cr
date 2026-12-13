@@ -182,4 +182,54 @@ describe ACP::Server do
       conn.close
     end
   end
+
+  it "executes typed LLM::Tool instances via session.invoke_tool with status streaming" do
+    client_t, server_t = JSON::RPC::Transports::Memory.pair
+    server = ACP::Server.new(ToolRunnerAgent.new)
+    spawn { server.serve(server_t) }
+
+    progress_notes = [] of String
+    client = ACP::Client.new("tool-runner", "tool-runner")
+    res = client.run_on_transport(
+      client_t,
+      system_prompt: "",
+      user_prompt: "run",
+      work_dir: Dir.current,
+      progress: ->(note : String, _tool : String?) { progress_notes << note; nil }
+    )
+
+    res.text.should eq("sum=42|err=true")
+    res.tool_events.should eq([{"sum_tool", "running"}, {"missing_tool", "running"}])
+    progress_notes.any?(&.includes?("sum_tool (completed)")).should be_true
+    progress_notes.any?(&.includes?("missing_tool (failed)")).should be_true
+  end
+end
+
+class SumAcpTool
+  include LLM::Tool
+
+  tool_name "sum_tool"
+  auto_register false
+  description "Add two integers"
+
+  def call(a : Int64, b : Int64) : Int64
+    a + b
+  end
+end
+
+class ToolRunnerAgent
+  include ACP::Agent
+
+  agent_info name: "tool-runner", version: "0.1.0"
+
+  def prompt(session : ACP::Session, prompt : Array(ACP::Protocol::PromptContent)) : ACP::StopReason
+    registry = LLM::ToolRegistry.new
+    registry.register(SumAcpTool)
+
+    ok_res = session.invoke_tool(registry, "sum_tool", %({"a":20,"b":22}))
+    err_res = session.invoke_tool(registry, "missing_tool", "{}")
+
+    session.send_text("sum=#{ok_res.content}|err=#{err_res.is_error?}")
+    ACP::StopReason::EndTurn
+  end
 end
