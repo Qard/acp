@@ -283,6 +283,58 @@ describe ACP::Server do
     legacy[0].current?.should be_true
     legacy[1].current?.should be_false
   end
+
+  it "authenticates via Protocol::AUTHENTICATE when auth_method is set and surfaces available authMethods on -32000" do
+    # 1. Without auth_method -> surfaces available authMethods in error
+    client_t1, server_t1 = JSON::RPC::Transports::Memory.pair
+    spawn { ACP::Server.new(AuthRequiredAgent.new).serve(server_t1) }
+
+    unauth_client = ACP::Client.new("gated", "gated")
+    err = expect_raises(ACP::Error, /available authMethods: api-key, oauth/) do
+      unauth_client.run_on_transport(client_t1, system_prompt: "", user_prompt: "hi", work_dir: Dir.current)
+    end
+    err.message.to_s.should contain("Authentication required")
+
+    # 2. With auth_method -> calls authenticate before session/new and succeeds
+    client_t2, server_t2 = JSON::RPC::Transports::Memory.pair
+    agent2 = AuthRequiredAgent.new
+    spawn { ACP::Server.new(agent2).serve(server_t2) }
+
+    auth_client = ACP::Client.new("gated", "gated", auth_method: "api-key")
+    res = auth_client.run_on_transport(client_t2, system_prompt: "", user_prompt: "hi", work_dir: Dir.current)
+    agent2.authenticated_method.should eq("api-key")
+    res.text.should eq("authed via api-key")
+  end
+end
+
+class AuthRequiredAgent
+  include ACP::Agent
+
+  agent_info name: "auth-agent", version: "0.1.0"
+
+  getter authenticated_method : String? = nil
+
+  def auth_methods : Array(ACP::Protocol::AuthMethod)
+    [
+      ACP::Protocol::AuthMethod.new("api-key", name: "API Key"),
+      ACP::Protocol::AuthMethod.new("oauth", name: "OAuth"),
+    ]
+  end
+
+  def on_authenticate(method_id : String) : Nil
+    @authenticated_method = method_id
+  end
+
+  def on_session_new(session : ACP::Session) : Nil
+    unless @authenticated_method
+      raise JSON::RPC::Error.new(-32000, "Authentication required")
+    end
+  end
+
+  def prompt(session : ACP::Session, prompt : Array(ACP::Protocol::PromptContent)) : ACP::StopReason
+    session.send_text("authed via #{@authenticated_method}")
+    ACP::StopReason::EndTurn
+  end
 end
 
 class MultiModelAgent

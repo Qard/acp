@@ -63,6 +63,21 @@ module ACP
       end
     end
 
+    struct AuthMethod
+      include JSON::Serializable
+
+      getter id : String
+
+      @[JSON::Field(emit_null: false)]
+      getter name : String?
+
+      @[JSON::Field(emit_null: false)]
+      getter description : String?
+
+      def initialize(@id : String, @name : String? = nil, @description : String? = nil)
+      end
+    end
+
     struct InitializeResult
       include JSON::Serializable
 
@@ -72,7 +87,31 @@ module ACP
       @[JSON::Field(key: "agentInfo")]
       getter agent_info : AgentInfo?
 
-      def initialize(@protocol_version : Int32? = nil, @agent_info : AgentInfo? = nil)
+      @[JSON::Field(key: "authMethods", emit_null: false)]
+      getter auth_methods : Array(AuthMethod)?
+
+      def initialize(
+        @protocol_version : Int32? = nil,
+        @agent_info : AgentInfo? = nil,
+        @auth_methods : Array(AuthMethod)? = nil,
+      )
+      end
+    end
+
+    struct AuthenticateParams
+      include JSON::Serializable
+
+      @[JSON::Field(key: "methodId")]
+      getter method_id : String
+
+      def initialize(@method_id : String)
+      end
+    end
+
+    struct AuthenticateResult
+      include JSON::Serializable
+
+      def initialize
       end
     end
 
@@ -470,6 +509,7 @@ module ACP
 
     # Client -> Agent methods & notifications
     INITIALIZE        = JSON::RPC::Method(InitializeParams, InitializeResult).new("initialize")
+    AUTHENTICATE      = JSON::RPC::Method(AuthenticateParams, AuthenticateResult).new("authenticate")
     SESSION_NEW       = JSON::RPC::Method(SessionNewParams, SessionNewResult).new("session/new")
     SESSION_PROMPT    = JSON::RPC::Method(SessionPromptParams, SessionPromptResult).new("session/prompt")
     SET_CONFIG_OPTION = JSON::RPC::Method(SetConfigOptionParams, SetConfigOptionResult).new("session/set_config_option")

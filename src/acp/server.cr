@@ -30,6 +30,11 @@ module ACP
         @agent.on_initialize(params)
       end
 
+      conn.handle(Protocol::AUTHENTICATE) do |params|
+        @agent.on_authenticate(params.method_id)
+        Protocol::AuthenticateResult.new
+      end
+
       conn.handle(Protocol::SESSION_NEW) do |params|
         session_id = "sess-#{@next_session_id.add(1_i64) + 1_i64}"
         active_model = params.model || @agent.default_model

@@ -15,19 +15,25 @@ module ACP
     getter command : String
     getter command_args : Array(String)
     getter client_info : ClientInfo
+    getter auth_method : String?
 
     def initialize(
       @name : String,
       @command : String,
       @command_args : Array(String) = [] of String,
       @client_info : ClientInfo = ClientInfo.new,
+      @auth_method : String? = nil,
     )
     end
 
-    def self.for_profile(profile : AgentProfile, client_info : ClientInfo = ClientInfo.new) : Client
+    def self.for_profile(
+      profile : AgentProfile,
+      client_info : ClientInfo = ClientInfo.new,
+      auth_method : String? = nil,
+    ) : Client
       cmd = profile.command
       raise Error.new("ACP agent '#{profile.label}' is not available: #{profile.note}") unless profile.ready? && cmd
-      new(profile.id, cmd, profile.args, client_info)
+      new(profile.id, cmd, profile.args, client_info, auth_method: auth_method)
     end
 
     def build_initialize_request(id : Int32 | Int64) : String
@@ -110,12 +116,11 @@ module ACP
       conn.start
 
       begin
-        call_step("initialize") do
+        init_res = call_step("initialize") do
           conn.call(Protocol::INITIALIZE, Protocol::InitializeParams.new(@client_info))
         end
-        sess_res = call_step("session/new") do
-          conn.call(Protocol::SESSION_NEW, Protocol::SessionNewParams.new(cwd: work_dir))
-        end
+        authenticate_if_configured(conn, @auth_method)
+        sess_res = open_session(conn, init_res, Protocol::SessionNewParams.new(cwd: work_dir))
         SessionOptions.new(
           models: sess_res.extract_models,
           thought_levels: sess_res.extract_thought_levels
@@ -266,17 +271,18 @@ module ACP
       begin
         # 1. initialize
         progress.try(&.call("ACP (#{@name}): initializing…", nil))
-        call_step("initialize") do
+        init_res = call_step("initialize") do
           conn.call(Protocol::INITIALIZE, Protocol::InitializeParams.new(@client_info))
         end
+
+        # 1b. authenticate if configured
+        authenticate_if_configured(conn, @auth_method)
 
         # 2. session/new with optional MCP servers attached
         mcp_note = mcp_servers.empty? ? "starting session…" : "starting session with MCP (#{mcp_servers.map(&.name).join(", ")})…"
         progress.try(&.call("ACP (#{@name}): #{mcp_note}", nil))
         entries = mcp_servers.map { |cfg| Protocol::MCPServerEntry.from_config(cfg) }
-        sess_res = call_step("session/new") do
-          conn.call(Protocol::SESSION_NEW, Protocol::SessionNewParams.new(cwd: work_dir, mcp_servers: entries, model: model))
-        end
+        sess_res = open_session(conn, init_res, Protocol::SessionNewParams.new(cwd: work_dir, mcp_servers: entries, model: model))
 
         # 2b. Optional reasoning_level via session/set_config_option
         if level = reasoning_level
@@ -384,6 +390,32 @@ module ACP
           raise Error.new("#{ex.message}\nSTDERR:\n#{err_tail[-1500..]}")
         end
       end
+    end
+
+    private def authenticate_if_configured(conn : JSON::RPC::Connection, method_id : String?) : Nil
+      return unless method_id
+      trimmed = method_id.strip
+      return if trimmed.empty?
+
+      call_step("authenticate") do
+        conn.call(Protocol::AUTHENTICATE, Protocol::AuthenticateParams.new(trimmed))
+      end
+    end
+
+    private def open_session(
+      conn : JSON::RPC::Connection,
+      init_res : Protocol::InitializeResult,
+      params : Protocol::SessionNewParams,
+    ) : Protocol::SessionNewResult
+      conn.call(Protocol::SESSION_NEW, params)
+    rescue ex : JSON::RPC::RemoteError
+      if ex.code == -32000 && (methods = init_res.auth_methods) && !methods.empty?
+        ids = methods.map(&.id).join(", ")
+        raise Error.new("ACP (#{@name}) session/new failed: #{ex.message} (available authMethods: #{ids})", cause: ex)
+      end
+      raise Error.new("ACP (#{@name}) session/new failed: #{ex.to_error_object.to_json}", cause: ex)
+    rescue ex : JSON::RPC::TransportError
+      raise Error.new("ACP (#{@name}) closed connection during session/new: #{ex.message}", cause: ex)
     end
 
     private def call_step(step : String, &)

@@ -46,10 +46,21 @@ module ACP
 
     # Handles `initialize`. Override to customize capabilities or inspect `params`.
     def on_initialize(params : Protocol::InitializeParams) : Protocol::InitializeResult
+      methods = auth_methods
       Protocol::InitializeResult.new(
         protocol_version: ACP::PROTOCOL_VERSION,
-        agent_info: Protocol::AgentInfo.new(name: agent_name, version: agent_version)
+        agent_info: Protocol::AgentInfo.new(name: agent_name, version: agent_version),
+        auth_methods: methods.empty? ? nil : methods
       )
+    end
+
+    # Auth methods advertised in `initialize` (`authMethods`).
+    def auth_methods : Array(Protocol::AuthMethod)
+      [] of Protocol::AuthMethod
+    end
+
+    # Handles `authenticate` requests from clients. Raise `JSON::RPC::Error` to reject.
+    def on_authenticate(method_id : String) : Nil
     end
 
     # Lifecycle hook invoked after a new `Session` is created by `session/new`.
