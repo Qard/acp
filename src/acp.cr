@@ -1,0 +1,6 @@
+require "json-rpc"
+require "./acp/version"
+require "./acp/types"
+require "./acp/protocol"
+require "./acp/registry"
+require "./acp/client"

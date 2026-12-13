@@ -1,0 +1,304 @@
+require "json-rpc"
+require "./version"
+require "./types"
+require "./protocol"
+
+module ACP
+  # General-purpose Agent Client Protocol (ACP) JSON-RPC 2.0 client built on `JSON::RPC::Connection`.
+  # Works uniformly with `@agentclientprotocol/codex-acp`, `@agentclientprotocol/claude-agent-acp`,
+  # `agy acp`, and custom local ACP servers, with optional MCP server attachment.
+  class Client
+    alias ProgressCallback = Proc(String, String?, Nil) # (status_note, optional_tool_title)
+    alias PermissionHandler = Proc(Protocol::PermissionRequestParams, Protocol::PermissionResponseResult)
+
+    getter name : String
+    getter command : String
+    getter command_args : Array(String)
+    getter client_info : ClientInfo
+
+    def initialize(
+      @name : String,
+      @command : String,
+      @command_args : Array(String) = [] of String,
+      @client_info : ClientInfo = ClientInfo.new,
+    )
+    end
+
+    def self.for_profile(profile : AgentProfile, client_info : ClientInfo = ClientInfo.new) : Client
+      cmd = profile.command
+      raise Error.new("ACP agent '#{profile.label}' is not available: #{profile.note}") unless profile.ready? && cmd
+      new(profile.id, cmd, profile.args, client_info)
+    end
+
+    def build_initialize_request(id : Int32 | Int64) : String
+      params = Protocol::InitializeParams.new(@client_info)
+      Protocol::INITIALIZE.build_request(id.to_i64, params).to_json
+    end
+
+    def build_session_new_request(
+      id : Int32 | Int64,
+      work_dir : String,
+      mcp_servers : Array(MCPServerConfig) = [] of MCPServerConfig,
+      model : String? = nil,
+    ) : String
+      entries = mcp_servers.map { |cfg| Protocol::MCPServerEntry.from_config(cfg) }
+      params = Protocol::SessionNewParams.new(cwd: work_dir, mcp_servers: entries, model: model)
+      Protocol::SESSION_NEW.build_request(id.to_i64, params).to_json
+    end
+
+    def build_prompt_request(id : Int32 | Int64, session_id : String, system_prompt : String, user_prompt : String) : String
+      full_text = if system_prompt.empty?
+                    user_prompt
+                  else
+                    "#{system_prompt}\n\n---\n\n#{user_prompt}"
+                  end
+      params = Protocol::SessionPromptParams.new(
+        session_id: session_id,
+        prompt: [Protocol::PromptContent.text(full_text)]
+      )
+      Protocol::SESSION_PROMPT.build_request(id.to_i64, params).to_json
+    end
+
+    # Default policy for reverse `session/request_permission` requests from ACP agents:
+    # selects `allow_always`, falling back to `allow_once` or the first available option.
+    def default_permission_response(params : Protocol::PermissionRequestParams) : Protocol::PermissionResponseResult
+      chosen = params.options.find { |opt| opt.kind == "allow_always" } ||
+               params.options.find { |opt| opt.kind == "allow_once" } ||
+               params.options.first?
+
+      outcome = if opt = chosen
+                  Protocol::PermissionOutcome.selected(opt.option_id)
+                else
+                  Protocol::PermissionOutcome.cancelled
+                end
+
+      Protocol::PermissionResponseResult.new(outcome)
+    end
+
+    # Quick handshake test: spawns the ACP adapter, runs `initialize`, and shuts down cleanly.
+    def test_connection(work_dir : String = Dir.current) : Tuple(Bool, String)
+      in_r, in_w = IO.pipe
+      out_r, out_w = IO.pipe
+      stderr_buf = IO::Memory.new
+
+      proc = spawn_adapter(work_dir, in_r, out_w, stderr_buf)
+      conn = JSON::RPC::Connection.new(JSON::RPC::Transports::Line.new(out_r, in_w))
+      conn.handle(Protocol::REQUEST_PERMISSION) { |params| default_permission_response(params) }
+      conn.start
+
+      begin
+        resp = conn.call(Protocol::INITIALIZE, Protocol::InitializeParams.new(@client_info))
+        {true, format_connected_label(resp.agent_info)}
+      rescue ex : JSON::RPC::RemoteError
+        {false, "ACP (#{@name}) initialize error: #{ex.to_error_object.to_json}"}
+      rescue ex
+        {false, format_handshake_error(ex, stderr_buf)}
+      ensure
+        conn.close
+        cleanup_process(proc, in_w, out_r)
+      end
+    end
+
+    private def spawn_adapter(work_dir : String, input : IO, output : IO, stderr : IO) : Process
+      proc = Process.new(
+        command: @command,
+        args: @command_args,
+        chdir: Dir.exists?(work_dir) ? work_dir : Dir.current,
+        input: input,
+        output: output,
+        error: stderr
+      )
+      input.close
+      output.close
+      proc
+    end
+
+    private def cleanup_process(proc : Process, in_w : IO, out_r : IO) : Nil
+      in_w.close rescue nil
+      out_r.close rescue nil
+      proc.terminate rescue nil
+      proc.wait rescue nil
+    end
+
+    private def format_connected_label(info : Protocol::AgentInfo?) : String
+      agent_name = info.try(&.name) || @name
+      agent_ver = info.try(&.version) || ""
+      label = agent_ver.empty? ? agent_name : "#{agent_name} #{agent_ver}"
+      "ACP connected: #{label}"
+    end
+
+    private def format_handshake_error(ex : Exception, stderr_buf : IO::Memory) : String
+      tail = stderr_buf.to_s.strip
+      tail.empty? ? (ex.message || "ACP handshake failed") : "#{ex.message} (#{tail[-300..]})"
+    end
+
+    # Runs a full ACP session over any `JSON::RPC::Transport`.
+    def run_on_transport(
+      transport : JSON::RPC::Transport,
+      system_prompt : String,
+      user_prompt : String,
+      work_dir : String,
+      mcp_servers : Array(MCPServerConfig) = [] of MCPServerConfig,
+      model : String? = nil,
+      progress : ProgressCallback? = nil,
+      permission_handler : PermissionHandler? = nil,
+    ) : RunResult
+      tool_events = [] of Tuple(String, String)
+      collected = IO::Memory.new
+
+      conn = JSON::RPC::Connection.new(transport)
+      conn.handle(Protocol::REQUEST_PERMISSION) do |params|
+        if handler = permission_handler
+          handler.call(params)
+        else
+          default_permission_response(params)
+        end
+      end
+      conn.on(Protocol::SESSION_UPDATE) do |params|
+        handle_session_update(params.update, collected, tool_events, progress)
+      end
+      conn.start
+
+      begin
+        # 1. initialize
+        progress.try(&.call("ACP (#{@name}): initializing…", nil))
+        call_step("initialize") do
+          conn.call(Protocol::INITIALIZE, Protocol::InitializeParams.new(@client_info))
+        end
+
+        # 2. session/new with optional MCP servers attached
+        mcp_note = mcp_servers.empty? ? "starting session…" : "starting session with MCP (#{mcp_servers.map(&.name).join(", ")})…"
+        progress.try(&.call("ACP (#{@name}): #{mcp_note}", nil))
+        entries = mcp_servers.map { |cfg| Protocol::MCPServerEntry.from_config(cfg) }
+        sess_res = call_step("session/new") do
+          conn.call(Protocol::SESSION_NEW, Protocol::SessionNewParams.new(cwd: work_dir, mcp_servers: entries, model: model))
+        end
+
+        # 3. session/prompt
+        progress.try(&.call("ACP (#{@name}): running prompt…", nil))
+        full_text = system_prompt.empty? ? user_prompt : "#{system_prompt}\n\n---\n\n#{user_prompt}"
+        prompt_params = Protocol::SessionPromptParams.new(
+          session_id: sess_res.session_id,
+          prompt: [Protocol::PromptContent.text(full_text)]
+        )
+        call_step("session/prompt") do
+          conn.call(Protocol::SESSION_PROMPT, prompt_params)
+        end
+
+        RunResult.new(
+          agent: @name,
+          model: model,
+          text: collected.to_s.strip,
+          tool_events: tool_events
+        )
+      ensure
+        conn.close
+      end
+    end
+
+    # Runs a full ACP session over any IO stream pair (directly unit-testable without spawning processes).
+    def run_on_streams(
+      to_agent : IO,
+      from_agent : IO,
+      system_prompt : String,
+      user_prompt : String,
+      work_dir : String,
+      mcp_servers : Array(MCPServerConfig) = [] of MCPServerConfig,
+      model : String? = nil,
+      progress : ProgressCallback? = nil,
+      permission_handler : PermissionHandler? = nil,
+    ) : RunResult
+      transport = JSON::RPC::Transports::Line.new(from_agent, to_agent)
+      run_on_transport(
+        transport,
+        system_prompt: system_prompt,
+        user_prompt: user_prompt,
+        work_dir: work_dir,
+        mcp_servers: mcp_servers,
+        model: model,
+        progress: progress,
+        permission_handler: permission_handler
+      )
+    end
+
+    # Spawns the local ACP adapter subprocess, runs the session, and terminates cleanly.
+    def run(
+      system_prompt : String,
+      user_prompt : String,
+      work_dir : String,
+      mcp_servers : Array(MCPServerConfig) = [] of MCPServerConfig,
+      model : String? = nil,
+      progress : ProgressCallback? = nil,
+      permission_handler : PermissionHandler? = nil,
+    ) : RunResult
+      progress.try(&.call("Launching local ACP agent (#{@name})…", nil))
+
+      in_r, in_w = IO.pipe
+      out_r, out_w = IO.pipe
+      stderr_buf = IO::Memory.new
+
+      proc = Process.new(
+        command: @command,
+        args: @command_args,
+        chdir: Dir.exists?(work_dir) ? work_dir : Dir.current,
+        input: in_r,
+        output: out_w,
+        error: stderr_buf
+      )
+      in_r.close
+      out_w.close
+
+      begin
+        res = run_on_streams(in_w, out_r, system_prompt, user_prompt, work_dir, mcp_servers, model, progress, permission_handler)
+        in_w.close
+        out_r.close
+        proc.terminate rescue nil
+        proc.wait rescue nil
+        res
+      rescue ex
+        in_w.close rescue nil
+        out_r.close rescue nil
+        proc.terminate rescue nil
+        proc.wait rescue nil
+        err_tail = stderr_buf.to_s.strip
+        if err_tail.empty?
+          raise ex
+        else
+          raise Error.new("#{ex.message}\nSTDERR:\n#{err_tail[-1500..]}")
+        end
+      end
+    end
+
+    private def call_step(step : String, &)
+      yield
+    rescue ex : JSON::RPC::RemoteError
+      raise Error.new("ACP (#{@name}) #{step} failed: #{ex.to_error_object.to_json}", cause: ex)
+    rescue ex : JSON::RPC::TransportError
+      raise Error.new("ACP (#{@name}) closed connection during #{step}: #{ex.message}", cause: ex)
+    end
+
+    private def handle_session_update(
+      update : Protocol::SessionUpdateData,
+      text_sink : IO,
+      tool_events : Array(Tuple(String, String)),
+      progress : ProgressCallback?,
+    ) : Nil
+      case update.session_update
+      when "agent_message_chunk"
+        if txt = update.content.try(&.text)
+          text_sink.print(txt)
+        end
+      when "tool_call"
+        title = update.title || update.tool_call_id || "tool"
+        status = update.status || "running"
+        tool_events << {title, status}
+        progress.try(&.call("acp(#{@name}): #{title}", title))
+      when "tool_call_update"
+        if title = update.title
+          status = update.status || "updated"
+          progress.try(&.call("acp(#{@name}): #{title} (#{status})", nil))
+        end
+      end
+    end
+  end
+end

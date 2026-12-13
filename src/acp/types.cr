@@ -1,0 +1,56 @@
+require "json"
+require "./version"
+
+module ACP
+  class Error < Exception
+  end
+
+  struct ClientInfo
+    include JSON::Serializable
+
+    getter name : String
+    getter version : String
+
+    def initialize(@name : String = "acp-crystal", @version : String = ACP::VERSION)
+    end
+  end
+
+  # Configuration describing an MCP server that the ACP agent should spawn and
+  # attach to its session.
+  struct MCPServerConfig
+    getter name : String
+    getter command : String
+    getter args : Array(String)
+    getter env : Hash(String, String)
+
+    def initialize(
+      @name : String,
+      @command : String,
+      @args : Array(String) = [] of String,
+      @env : Hash(String, String) = {} of String => String,
+    )
+    end
+  end
+
+  struct AgentProfile
+    getter id : String
+    getter label : String
+    getter command : String?
+    getter args : Array(String)
+    getter? ready : Bool
+    getter note : String
+
+    def initialize(@id, @label, @command, @args, @ready, @note)
+    end
+  end
+
+  struct RunResult
+    getter agent : String
+    getter model : String?
+    getter text : String
+    getter tool_events : Array(Tuple(String, String))
+
+    def initialize(@agent, @text, @model = nil, @tool_events = [] of Tuple(String, String))
+    end
+  end
+end
