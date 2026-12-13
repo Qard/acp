@@ -65,20 +65,9 @@ module ACP
       Protocol::SESSION_PROMPT.build_request(id.to_i64, params).to_json
     end
 
-    # Default policy for reverse `session/request_permission` requests from ACP agents:
-    # selects `allow_always`, falling back to `allow_once` or the first available option.
+    # Applications must supply a permission handler to grant access.
     def default_permission_response(params : Protocol::PermissionRequestParams) : Protocol::PermissionResponseResult
-      chosen = params.options.find { |opt| opt.kind == "allow_always" } ||
-               params.options.find { |opt| opt.kind == "allow_once" } ||
-               params.options.first?
-
-      outcome = if opt = chosen
-                  Protocol::PermissionOutcome.selected(opt.option_id)
-                else
-                  Protocol::PermissionOutcome.cancelled
-                end
-
-      Protocol::PermissionResponseResult.new(outcome)
+      params.reject
     end
 
     # Quick handshake test: spawns the ACP adapter, runs `initialize`, and shuts down cleanly.

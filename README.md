@@ -24,17 +24,38 @@ opts = client.list_session_options
 opts.models.each { |m| puts "#{m.id}#{m.current? ? " (current)" : ""}" }
 opts.thought_levels.each { |lvl| puts "#{lvl.value}#{lvl.current? ? " (current)" : ""}" }
 
-# Or open a persistent multi-turn ClientSession with fs/* and terminal/* capabilities
+# Or open a persistent multi-turn session with a trusted adapter
 session = client.connect(
   work_dir: Dir.current,
-  fs_handler: ACP::LocalFSHandler.new,
-  terminal_manager: ACP::LocalTerminalManager.new
+  fs_handler: ACP::LocalFSHandler.new
 )
 session.on_update { |u| print u.update.content.try(&.text) if u.update.session_update == "agent_message_chunk" }
 sess = session.new_session(cwd: Dir.current)
-session.prompt(sess.session_id, "Run the tests and report any failures.")
+session.prompt(sess.session_id, "Summarize the README.")
 session.close
 ```
+
+### Permissions and editor integration
+
+Both clients reject permission requests by default. They choose `reject_once` or
+return `cancelled` if there is no unambiguous one-time rejection. The built-in
+Antigravity profile leaves adapter permission checks enabled. To grant access,
+pass a `permission_handler` to `run` or `connect`. Inspect `request.tool_call`
+and correlate partial details with previous updates by session ID and tool call ID.
+Return the selected option ID from `request.options`, or a cancelled outcome when
+the turn is cancelled. Older adapters may omit the call entirely.
+
+`update.content` exposes a message block. `update.tool_content` exposes the array
+of wrapped content blocks, diffs and terminal references on tool events. A diff
+describes a tool call and does not itself authorize an edit.
+
+Filesystem and terminal requests are independent of permission requests.
+`LocalFSHandler.new` allows local reads. To allow direct disk writes use
+`LocalFSHandler.new(writable: true)`. To run local programs pass
+`terminal_manager: ACP::LocalTerminalManager.new`. These helpers have host
+access. For editor buffers implement `ACP::FSHandler`, override `fs_capabilities`
+to expose only supported methods, and enforce your project and approval policy
+inside each handler. An adapter's own tools run with its process permissions.
 
 ## Server (Agent) Usage
 
@@ -51,7 +72,7 @@ class MyAgent
       perm = session.request_permission([
         ACP::Protocol::PermissionOption.new("allow", kind: "allow_once"),
         ACP::Protocol::PermissionOption.new("deny", kind: "reject_once"),
-      ])
+      ], tool_call: ACP::Protocol::ToolCallUpdate.new("search-1", kind: "search", title: "Search codebase"))
       return ACP::StopReason::Refusal unless perm.selected?("allow")
     end
 

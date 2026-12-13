@@ -190,7 +190,7 @@ describe "Full ACP v1 Protocol Coverage" do
     client = ACP::Client.new("full", "full")
     session = client.connect_transport(
       client_t,
-      fs_handler: ACP::LocalFSHandler.new,
+      fs_handler: ACP::LocalFSHandler.new(writable: true),
       terminal_manager: ACP::LocalTerminalManager.new
     )
     session.on_update do |params|

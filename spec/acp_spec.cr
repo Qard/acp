@@ -13,7 +13,7 @@ describe ACP do
     ACP::Registry.profile("gemini").id.should eq("agy")
   end
 
-  it "completes a full ACP JSON-RPC 2.0 handshake, permission grant, tool streaming, and message aggregation" do
+  it "completes a full ACP JSON-RPC 2.0 handshake, default rejection, tool streaming, and message aggregation" do
     client = ACP::Client.new("codex", "codex-acp", client_info: ACP::ClientInfo.new("test-client", "0.2.0"))
     to_agent_r, to_agent_w = IO.pipe
     from_agent_r, from_agent_w = IO.pipe
@@ -109,7 +109,7 @@ describe ACP do
 
     received_client.should eq("test-client")
     received_mcp_name.should eq("demo-mcp")
-    granted_option.should eq("allow_all")
+    granted_option.should eq("deny")
     seen_tools.should eq(["demo-mcp/inspect"])
     res.text.should eq("Hello world!")
     res.tool_events.should eq([{"demo-mcp/inspect", "running"}])

@@ -193,9 +193,10 @@ module ACP
     def request_permission(
       options : Array(Protocol::PermissionOption),
       *,
+      tool_call : Protocol::ToolCallUpdate? = nil,
       timeout : Time::Span? = nil,
     ) : Protocol::PermissionResponseResult
-      params = Protocol::PermissionRequestParams.new(options: options, session_id: @id)
+      params = Protocol::PermissionRequestParams.new(options: options, session_id: @id, tool_call: tool_call)
       @connection.call(Protocol::REQUEST_PERMISSION, params, timeout: timeout)
     end
 

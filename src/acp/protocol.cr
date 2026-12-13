@@ -432,7 +432,7 @@ module ACP
 
       private def find_thought_level_option : SessionConfigOption?
         opts = @config_options
-        return nil unless opts
+        return unless opts
 
         opts.find { |opt| opt.category == "thought_level" } ||
           opts.find { |opt| opt.id == "thought_level" || opt.id == "reasoning" || opt.id == "reasoning_effort" }
@@ -893,7 +893,22 @@ module ACP
 
       getter options : Array(PermissionOption) = [] of PermissionOption
 
-      def initialize(@options : Array(PermissionOption) = [] of PermissionOption, @session_id : String? = nil)
+      # Older adapters sometimes omit this field. Its absence is not consent.
+      @[JSON::Field(key: "toolCall", emit_null: false)]
+      getter tool_call : ToolCallUpdate?
+
+      def initialize(@options : Array(PermissionOption) = [] of PermissionOption, @session_id : String? = nil, @tool_call : ToolCallUpdate? = nil)
+      end
+
+      # A client with no permission policy never grants access or persists a choice.
+      def reject : PermissionResponseResult
+        option = @options.find { |opt| opt.kind == "reject_once" }
+        outcome = if option && @options.count { |opt| opt.option_id == option.option_id } == 1
+                    PermissionOutcome.selected(option.option_id)
+                  else
+                    PermissionOutcome.cancelled
+                  end
+        PermissionResponseResult.new(outcome)
       end
     end
 
@@ -946,6 +961,7 @@ module ACP
 
     struct SessionUpdateContent
       include JSON::Serializable
+      include JSON::Serializable::Unmapped
 
       getter type : String?
       getter text : String?
@@ -1001,14 +1017,71 @@ module ACP
       end
     end
 
+    # Tool calls carry an array of results. Preserve extension and resource
+    # fields even when this client does not render that kind of content.
+    struct ToolCallContent
+      include JSON::Serializable
+      include JSON::Serializable::Unmapped
+
+      getter type : String
+      getter content : SessionUpdateContent?
+      getter path : String?
+      @[JSON::Field(key: "oldText")]
+      getter old_text : String?
+      @[JSON::Field(key: "newText")]
+      getter new_text : String?
+      @[JSON::Field(key: "terminalId")]
+      getter terminal_id : String?
+
+      def initialize(@type : String, @content : SessionUpdateContent? = nil,
+                     @path : String? = nil, @old_text : String? = nil,
+                     @new_text : String? = nil, @terminal_id : String? = nil)
+      end
+    end
+
+    # Permission requests may reference a previous tool call by ID alone.
+    struct ToolCallUpdate
+      include JSON::Serializable
+      include JSON::Serializable::Unmapped
+
+      @[JSON::Field(key: "toolCallId")]
+      getter tool_call_id : String
+      getter title : String?
+      getter name : String?
+      getter kind : String?
+      getter status : String?
+      getter content : Array(ToolCallContent)?
+      getter locations : Array(ToolCallLocation)?
+      @[JSON::Field(key: "rawInput")]
+      getter raw_input : JSON::Any?
+      @[JSON::Field(key: "rawOutput")]
+      getter raw_output : JSON::Any?
+
+      def initialize(@tool_call_id : String, @title : String? = nil, @name : String? = nil,
+                     @kind : String? = nil, @status : String? = nil,
+                     @content : Array(ToolCallContent)? = nil, @locations : Array(ToolCallLocation)? = nil,
+                     @raw_input : JSON::Any? = nil, @raw_output : JSON::Any? = nil)
+      end
+    end
+
     struct SessionUpdateData
       include JSON::Serializable
 
       @[JSON::Field(key: "sessionUpdate")]
       getter session_update : String
 
-      @[JSON::Field(emit_null: false)]
-      getter content : SessionUpdateContent?
+      @[JSON::Field(key: "content", emit_null: false)]
+      @payload : (SessionUpdateContent | Array(ToolCallContent))?
+
+      def content : SessionUpdateContent?
+        @payload.as?(SessionUpdateContent)
+      end
+
+      def tool_content : Array(ToolCallContent)?
+        @payload.as?(Array(ToolCallContent))
+      end
+
+      getter name : String?
 
       @[JSON::Field(emit_null: false)]
       getter title : String?
@@ -1045,7 +1118,7 @@ module ACP
 
       def initialize(
         @session_update : String,
-        @content : SessionUpdateContent? = nil,
+        content : (SessionUpdateContent | Array(ToolCallContent))? = nil,
         @title : String? = nil,
         @tool_call_id : String? = nil,
         @status : String? = nil,
@@ -1057,7 +1130,9 @@ module ACP
         @available_commands : Array(AvailableCommand)? = nil,
         @current_mode_id : String? = nil,
         @config_options : Array(SessionConfigOption)? = nil,
+        @name : String? = nil,
       )
+        @payload = content
       end
     end
 
