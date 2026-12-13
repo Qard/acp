@@ -32,16 +32,17 @@ module ACP
 
       conn.handle(Protocol::SESSION_NEW) do |params|
         session_id = "sess-#{@next_session_id.add(1_i64) + 1_i64}"
+        active_model = params.model || @agent.default_model
         session = Session.new(
           id: session_id,
           cwd: params.cwd,
           connection: conn,
           mcp_servers: params.mcp_servers,
-          model: params.model
+          model: active_model
         )
         sessions_mutex.synchronize { sessions[session_id] = session }
         @agent.on_session_new(session)
-        Protocol::SessionNewResult.new(session_id: session_id)
+        build_session_new_result(session_id, active_model)
       end
 
       conn.handle(Protocol::SESSION_PROMPT) do |params|
@@ -71,6 +72,42 @@ module ACP
     # Serves ACP JSON-RPC 2.0 traffic over newline-delimited `IO` streams (defaults to stdio).
     def run_stdio(input : IO = STDIN, output : IO = STDOUT) : Nil
       serve(JSON::RPC::Transports::Line.new(input, output))
+    end
+
+    private def build_session_new_result(session_id : String, active_model : String?) : Protocol::SessionNewResult
+      models = @agent.available_models
+      return Protocol::SessionNewResult.new(session_id: session_id) if models.empty?
+
+      current = active_model || @agent.default_model
+      legacy_entries = models.map do |info|
+        Protocol::SessionModelEntry.new(model_id: info.id, name: info.name, description: info.description)
+      end
+      legacy_state = Protocol::SessionModelsState.new(available_models: legacy_entries, current_model_id: current)
+
+      choice_nodes = models.map do |info|
+        obj = {
+          "value" => JSON::Any.new(info.id),
+          "name"  => JSON::Any.new(info.name),
+        }
+        if desc = info.description
+          obj["description"] = JSON::Any.new(desc)
+        end
+        JSON::Any.new(obj)
+      end
+      config_opt = Protocol::SessionConfigOption.new(
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        current_value: current,
+        options: choice_nodes
+      )
+
+      Protocol::SessionNewResult.new(
+        session_id: session_id,
+        models: legacy_state,
+        config_options: [config_opt]
+      )
     end
   end
 end

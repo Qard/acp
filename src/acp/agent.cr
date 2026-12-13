@@ -56,6 +56,18 @@ module ACP
     def on_session_new(session : Session) : Nil
     end
 
+    # Models advertised by this agent in `session/new` (`configOptions` and `models`).
+    # Override to expose selectable models to ACP clients.
+    def available_models : Array(ModelInfo)
+      [] of ModelInfo
+    end
+
+    # Default model ID for new sessions; falls back to the first `current?` or first model in `#available_models`.
+    def default_model : String?
+      models = available_models
+      models.find(&.current?).try(&.id) || models.first?.try(&.id)
+    end
+
     # Lifecycle hook invoked when `session/cancel` arrives (`session.cancelled?` is already `true`).
     def on_cancel(session : Session) : Nil
     end

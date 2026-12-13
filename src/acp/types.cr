@@ -54,6 +54,23 @@ module ACP
     end
   end
 
+  # Model metadata discovered from an ACP agent during `session/new`.
+  struct ModelInfo
+    getter id : String
+    getter name : String
+    getter description : String?
+    getter? current : Bool
+
+    def initialize(
+      @id : String,
+      name : String? = nil,
+      @description : String? = nil,
+      @current : Bool = false,
+    )
+      @name = name || @id
+    end
+  end
+
   # Standard ACP stop reasons returned at the end of a `session/prompt` turn.
   enum StopReason
     EndTurn

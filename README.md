@@ -18,6 +18,9 @@ result = client.run(
   work_dir: Dir.current
 )
 puts result.text
+
+# Discover models advertised by the ACP adapter (via configOptions / models)
+client.list_models.each { |m| puts "#{m.id}#{m.current? ? " (current)" : ""}" }
 ```
 
 ## Server (Agent) Usage

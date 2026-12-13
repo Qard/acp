@@ -96,13 +96,144 @@ module ACP
       end
     end
 
+    struct SessionModelEntry
+      include JSON::Serializable
+
+      @[JSON::Field(key: "modelId")]
+      getter model_id : String
+
+      @[JSON::Field(emit_null: false)]
+      getter name : String?
+
+      @[JSON::Field(emit_null: false)]
+      getter description : String?
+
+      def initialize(@model_id : String, @name : String? = nil, @description : String? = nil)
+      end
+    end
+
+    struct SessionModelsState
+      include JSON::Serializable
+
+      @[JSON::Field(key: "currentModelId", emit_null: false)]
+      getter current_model_id : String?
+
+      @[JSON::Field(key: "availableModels")]
+      getter available_models : Array(SessionModelEntry) = [] of SessionModelEntry
+
+      def initialize(
+        @available_models : Array(SessionModelEntry) = [] of SessionModelEntry,
+        @current_model_id : String? = nil,
+      )
+      end
+    end
+
+    struct SessionConfigOption
+      include JSON::Serializable
+
+      getter id : String
+
+      @[JSON::Field(emit_null: false)]
+      getter name : String?
+
+      @[JSON::Field(emit_null: false)]
+      getter category : String?
+
+      @[JSON::Field(emit_null: false)]
+      getter type : String?
+
+      @[JSON::Field(key: "currentValue", emit_null: false)]
+      getter current_value : String?
+
+      @[JSON::Field(emit_null: false)]
+      getter options : Array(JSON::Any)?
+
+      def initialize(
+        @id : String,
+        @name : String? = nil,
+        @category : String? = nil,
+        @type : String? = nil,
+        @current_value : String? = nil,
+        @options : Array(JSON::Any)? = nil,
+      )
+      end
+    end
+
     struct SessionNewResult
       include JSON::Serializable
 
       @[JSON::Field(key: "sessionId")]
       getter session_id : String
 
-      def initialize(@session_id : String)
+      @[JSON::Field(emit_null: false)]
+      getter models : SessionModelsState?
+
+      @[JSON::Field(key: "configOptions", emit_null: false)]
+      getter config_options : Array(SessionConfigOption)?
+
+      def initialize(
+        @session_id : String,
+        @models : SessionModelsState? = nil,
+        @config_options : Array(SessionConfigOption)? = nil,
+      )
+      end
+
+      # Extracts available models from either ACP `configOptions` (category `"model"`)
+      # or the legacy `models.availableModels` field.
+      def extract_models : Array(ModelInfo)
+        from_config = extract_models_from_config_options
+        return from_config unless from_config.empty?
+        extract_models_from_legacy_field
+      end
+
+      private def extract_models_from_config_options : Array(ModelInfo)
+        opts = @config_options
+        return [] of ModelInfo unless opts
+
+        model_opt = opts.find { |opt| opt.category == "model" } ||
+                    opts.find { |opt| opt.id == "model" || opt.id == "models" }
+        return [] of ModelInfo unless model_opt
+
+        raw_choices = model_opt.options
+        return [] of ModelInfo unless raw_choices
+
+        current = model_opt.current_value
+        result = [] of ModelInfo
+        raw_choices.each do |entry|
+          if group_opts = entry["options"]?.try(&.as_a?)
+            group_opts.each { |choice| append_choice(result, choice, current) }
+          else
+            append_choice(result, entry, current)
+          end
+        end
+        result
+      end
+
+      private def append_choice(result : Array(ModelInfo), choice : JSON::Any, current : String?) : Nil
+        val = choice["value"]?.try(&.as_s?)
+        return if val.nil? || val.empty?
+
+        result << ModelInfo.new(
+          id: val,
+          name: choice["name"]?.try(&.as_s?),
+          description: choice["description"]?.try(&.as_s?),
+          current: val == current
+        )
+      end
+
+      private def extract_models_from_legacy_field : Array(ModelInfo)
+        state = @models
+        return [] of ModelInfo unless state
+
+        current = state.current_model_id
+        state.available_models.map do |entry|
+          ModelInfo.new(
+            id: entry.model_id,
+            name: entry.name,
+            description: entry.description,
+            current: entry.model_id == current
+          )
+        end
       end
     end
 

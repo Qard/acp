@@ -99,6 +99,61 @@ module ACP
       end
     end
 
+    # Lists models advertised by the ACP agent over any `JSON::RPC::Transport`
+    # by running `initialize` + `session/new` and reading `configOptions` / `models`.
+    def list_models_on_transport(
+      transport : JSON::RPC::Transport,
+      work_dir : String = Dir.current,
+    ) : Array(ModelInfo)
+      conn = JSON::RPC::Connection.new(transport)
+      conn.handle(Protocol::REQUEST_PERMISSION) { |params| default_permission_response(params) }
+      conn.start
+
+      begin
+        call_step("initialize") do
+          conn.call(Protocol::INITIALIZE, Protocol::InitializeParams.new(@client_info))
+        end
+        sess_res = call_step("session/new") do
+          conn.call(Protocol::SESSION_NEW, Protocol::SessionNewParams.new(cwd: work_dir))
+        end
+        sess_res.extract_models
+      ensure
+        conn.close
+      end
+    end
+
+    # Lists models advertised by the ACP agent over an IO stream pair.
+    def list_models_on_streams(
+      to_agent : IO,
+      from_agent : IO,
+      work_dir : String = Dir.current,
+    ) : Array(ModelInfo)
+      list_models_on_transport(JSON::RPC::Transports::Line.new(from_agent, to_agent), work_dir: work_dir)
+    end
+
+    # Spawns the local ACP adapter, queries its advertised models via `initialize` + `session/new`,
+    # and terminates the subprocess cleanly.
+    def list_models(work_dir : String = Dir.current) : Array(ModelInfo)
+      in_r, in_w = IO.pipe
+      out_r, out_w = IO.pipe
+      stderr_buf = IO::Memory.new
+
+      proc = spawn_adapter(work_dir, in_r, out_w, stderr_buf)
+
+      begin
+        list_models_on_streams(in_w, out_r, work_dir: work_dir)
+      rescue ex
+        tail = stderr_buf.to_s.strip
+        if tail.empty?
+          raise ex
+        else
+          raise Error.new("#{ex.message}\nSTDERR:\n#{tail[-1500..]}", cause: ex)
+        end
+      ensure
+        cleanup_process(proc, in_w, out_r)
+      end
+    end
+
     private def spawn_adapter(work_dir : String, input : IO, output : IO, stderr : IO) : Process
       proc = Process.new(
         command: @command,

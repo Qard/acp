@@ -203,6 +203,86 @@ describe ACP::Server do
     progress_notes.any?(&.includes?("sum_tool (completed)")).should be_true
     progress_notes.any?(&.includes?("missing_tool (failed)")).should be_true
   end
+
+  it "lists models advertised by an ACP::Agent via Client#list_models_on_transport" do
+    client_t, server_t = JSON::RPC::Transports::Memory.pair
+    server = ACP::Server.new(MultiModelAgent.new)
+    spawn { server.serve(server_t) }
+
+    client = ACP::Client.new("multi-model", "multi-model")
+    models = client.list_models_on_transport(client_t)
+
+    models.size.should eq(2)
+    models[0].id.should eq("fast-1")
+    models[0].name.should eq("Fast 1")
+    models[0].description.should eq("Low latency")
+    models[0].current?.should be_false
+
+    models[1].id.should eq("pro-2")
+    models[1].name.should eq("Pro 2")
+    models[1].current?.should be_true
+  end
+
+  it "extracts models from grouped configOptions and legacy models.availableModels" do
+    grouped_json = %({
+      "sessionId": "s1",
+      "configOptions": [
+        {
+          "id": "models",
+          "name": "Model",
+          "category": "model",
+          "type": "select",
+          "currentValue": "claude-sonnet-4-5",
+          "options": [
+            {
+              "group": "anthropic",
+              "name": "Anthropic",
+              "options": [
+                {"value": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "description": "Balanced"}
+              ]
+            }
+          ]
+        }
+      ]
+    })
+    grouped = ACP::Protocol::SessionNewResult.from_json(grouped_json).extract_models
+    grouped.size.should eq(1)
+    grouped.first.id.should eq("claude-sonnet-4-5")
+    grouped.first.name.should eq("Claude Sonnet 4.5")
+    grouped.first.current?.should be_true
+
+    legacy_json = %({
+      "sessionId": "s2",
+      "models": {
+        "currentModelId": "gpt-5-codex",
+        "availableModels": [
+          {"modelId": "gpt-5-codex", "name": "GPT-5 Codex", "description": "Coding model"},
+          {"modelId": "gpt-5-mini", "name": "GPT-5 Mini"}
+        ]
+      }
+    })
+    legacy = ACP::Protocol::SessionNewResult.from_json(legacy_json).extract_models
+    legacy.map(&.id).should eq(["gpt-5-codex", "gpt-5-mini"])
+    legacy[0].current?.should be_true
+    legacy[1].current?.should be_false
+  end
+end
+
+class MultiModelAgent
+  include ACP::Agent
+
+  agent_info name: "multi-model", version: "0.1.0"
+
+  def available_models : Array(ACP::ModelInfo)
+    [
+      ACP::ModelInfo.new("fast-1", name: "Fast 1", description: "Low latency"),
+      ACP::ModelInfo.new("pro-2", name: "Pro 2", description: "Deep reasoning", current: true),
+    ]
+  end
+
+  def prompt(session : ACP::Session, prompt : Array(ACP::Protocol::PromptContent)) : ACP::StopReason
+    ACP::StopReason::EndTurn
+  end
 end
 
 class SumAcpTool
