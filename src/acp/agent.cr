@@ -50,8 +50,15 @@ module ACP
       Protocol::InitializeResult.new(
         protocol_version: ACP::PROTOCOL_VERSION,
         agent_info: Protocol::AgentInfo.new(name: agent_name, version: agent_version),
-        auth_methods: methods.empty? ? nil : methods
+        auth_methods: methods.empty? ? nil : methods,
+        agent_capabilities: agent_capabilities
       )
+    end
+
+    # Agent capabilities advertised in `initialize`. Override to advertise `load_session`,
+    # `prompt_capabilities`, `mcp_capabilities`, or `session_capabilities`.
+    def agent_capabilities : Protocol::AgentCapabilities?
+      nil
     end
 
     # Auth methods advertised in `initialize` (`authMethods`).
@@ -90,8 +97,49 @@ module ACP
       levels.find(&.current?).try(&.value) || levels.first?.try(&.value)
     end
 
+    # Session modes advertised in `session/new` (`modes.availableModes`).
+    def available_modes : Array(ModeInfo)
+      [] of ModeInfo
+    end
+
+    # Default mode ID for new sessions.
+    def default_mode : String?
+      modes = available_modes
+      modes.find(&.current?).try(&.id) || modes.first?.try(&.id)
+    end
+
+    # Lifecycle hook invoked when the client calls `session/load`.
+    # Replay historical turns via `session.send_user_text` / `session.send_text` here.
+    def on_session_load(session : Session) : Nil
+    end
+
+    # Lifecycle hook invoked when the client calls `session/set_mode`.
+    def on_set_mode(session : Session, mode_id : String) : Nil
+    end
+
     # Lifecycle hook invoked when the client calls `session/set_config_option`.
     def on_config_option(session : Session, config_id : String, value : String) : Nil
+    end
+
+    # Lifecycle hook invoked when the client calls `session/list`.
+    def on_session_list(params : Protocol::SessionListParams, sessions : Array(Session)) : Protocol::SessionListResult
+      summaries = sessions.compact_map do |sess|
+        next if (filter_cwd = params.cwd) && sess.cwd != filter_cwd
+        Protocol::SessionSummary.new(session_id: sess.id, cwd: sess.cwd)
+      end
+      Protocol::SessionListResult.new(sessions: summaries)
+    end
+
+    # Lifecycle hook invoked when the client calls `session/resume`.
+    def on_session_resume(session : Session) : Nil
+    end
+
+    # Lifecycle hook invoked when the client calls `session/fork`.
+    def on_session_fork(source : Session, forked : Session) : Nil
+    end
+
+    # Lifecycle hook invoked when the client calls `session/close`.
+    def on_session_close(session : Session) : Nil
     end
 
     # Lifecycle hook invoked when `session/cancel` arrives (`session.cancelled?` is already `true`).
@@ -104,7 +152,7 @@ module ACP
 
     # Convenience helper that concatenates all text blocks from a `prompt` array.
     def prompt_text(prompt : Array(Protocol::PromptContent)) : String
-      prompt.select { |item| item.type == "text" }.map(&.text).join("\n")
+      prompt.select { |item| item.type == "text" }.compact_map(&.text).join("\n")
     end
   end
 end

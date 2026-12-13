@@ -19,8 +19,21 @@ result = client.run(
 )
 puts result.text
 
-# Discover models advertised by the ACP adapter (via configOptions / models)
-client.list_models.each { |m| puts "#{m.id}#{m.current? ? " (current)" : ""}" }
+# Discover models and reasoning levels advertised by the ACP adapter
+opts = client.list_session_options
+opts.models.each { |m| puts "#{m.id}#{m.current? ? " (current)" : ""}" }
+opts.thought_levels.each { |lvl| puts "#{lvl.value}#{lvl.current? ? " (current)" : ""}" }
+
+# Or open a persistent multi-turn ClientSession with fs/* and terminal/* capabilities
+session = client.connect(
+  work_dir: Dir.current,
+  fs_handler: ACP::LocalFSHandler.new,
+  terminal_manager: ACP::LocalTerminalManager.new
+)
+session.on_update { |u| print u.update.content.try(&.text) if u.update.session_update == "agent_message_chunk" }
+sess = session.new_session(cwd: Dir.current)
+session.prompt(sess.session_id, "Run the tests and report any failures.")
+session.close
 ```
 
 ## Server (Agent) Usage

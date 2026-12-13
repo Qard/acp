@@ -4,9 +4,19 @@ require "./types"
 
 module ACP
   # Strongly-typed JSON-RPC 2.0 wire structures and method contracts for the
-  # Agent Client Protocol (ACP).
+  # Agent Client Protocol (ACP v1).
   module Protocol
     struct EnvVar
+      include JSON::Serializable
+
+      getter name : String
+      getter value : String
+
+      def initialize(@name : String, @value : String)
+      end
+    end
+
+    struct HTTPHeader
       include JSON::Serializable
 
       getter name : String
@@ -20,18 +30,179 @@ module ACP
       include JSON::Serializable
 
       getter name : String
-      getter command : String
-      getter args : Array(String)
-      getter env : Array(EnvVar)
 
-      def initialize(@name : String, @command : String, @args : Array(String), @env : Array(EnvVar))
+      @[JSON::Field(emit_null: false)]
+      getter type : String?
+
+      @[JSON::Field(emit_null: false)]
+      getter command : String?
+
+      @[JSON::Field(emit_null: false)]
+      getter args : Array(String)?
+
+      @[JSON::Field(emit_null: false)]
+      getter env : Array(EnvVar)?
+
+      @[JSON::Field(emit_null: false)]
+      getter url : String?
+
+      @[JSON::Field(emit_null: false)]
+      getter headers : Array(HTTPHeader)?
+
+      def initialize(
+        @name : String,
+        @command : String? = nil,
+        @args : Array(String)? = nil,
+        @env : Array(EnvVar)? = nil,
+        @type : String? = nil,
+        @url : String? = nil,
+        @headers : Array(HTTPHeader)? = nil,
+      )
       end
 
       def self.from_config(config : MCPServerConfig) : self
-        env_list = config.env.map { |key, value| EnvVar.new(key, value) }
-        new(config.name, config.command, config.args, env_list)
+        if url = config.url
+          hdrs = config.headers.map { |key, value| HTTPHeader.new(key, value) }
+          new(
+            name: config.name,
+            type: config.type || "http",
+            url: url,
+            headers: hdrs
+          )
+        else
+          env_list = config.env.map { |key, value| EnvVar.new(key, value) }
+          new(
+            name: config.name,
+            command: config.command,
+            args: config.args,
+            env: env_list
+          )
+        end
       end
     end
+
+    # --- Capabilities ---
+
+    struct FSCapabilities
+      include JSON::Serializable
+
+      @[JSON::Field(key: "readTextFile")]
+      getter? read_text_file : Bool = false
+
+      @[JSON::Field(key: "writeTextFile")]
+      getter? write_text_file : Bool = false
+
+      def initialize(@read_text_file : Bool = false, @write_text_file : Bool = false)
+      end
+    end
+
+    struct ClientCapabilities
+      include JSON::Serializable
+
+      @[JSON::Field(emit_null: false)]
+      getter fs : FSCapabilities?
+
+      @[JSON::Field(emit_null: false)]
+      getter? terminal : Bool?
+
+      def initialize(@fs : FSCapabilities? = nil, @terminal : Bool? = nil)
+      end
+    end
+
+    struct PromptCapabilities
+      include JSON::Serializable
+
+      @[JSON::Field(emit_null: false)]
+      getter? image : Bool?
+
+      @[JSON::Field(emit_null: false)]
+      getter? audio : Bool?
+
+      @[JSON::Field(key: "embeddedContext", emit_null: false)]
+      getter? embedded_context : Bool?
+
+      def initialize(@image : Bool? = nil, @audio : Bool? = nil, @embedded_context : Bool? = nil)
+      end
+    end
+
+    struct MCPCapabilities
+      include JSON::Serializable
+
+      @[JSON::Field(emit_null: false)]
+      getter? http : Bool?
+
+      @[JSON::Field(emit_null: false)]
+      getter? sse : Bool?
+
+      def initialize(@http : Bool? = nil, @sse : Bool? = nil)
+      end
+    end
+
+    struct SessionCapabilities
+      include JSON::Serializable
+
+      @[JSON::Field(emit_null: false)]
+      getter list : JSON::Any?
+
+      @[JSON::Field(emit_null: false)]
+      getter resume : JSON::Any?
+
+      @[JSON::Field(emit_null: false)]
+      getter fork : JSON::Any?
+
+      @[JSON::Field(emit_null: false)]
+      getter close : JSON::Any?
+
+      def initialize(
+        @list : JSON::Any? = nil,
+        @resume : JSON::Any? = nil,
+        @fork : JSON::Any? = nil,
+        @close : JSON::Any? = nil,
+      )
+      end
+
+      def list? : Bool
+        !@list.nil?
+      end
+
+      def resume? : Bool
+        !@resume.nil?
+      end
+
+      def fork? : Bool
+        !@fork.nil?
+      end
+
+      def close? : Bool
+        !@close.nil?
+      end
+    end
+
+    struct AgentCapabilities
+      include JSON::Serializable
+
+      @[JSON::Field(key: "loadSession", emit_null: false)]
+      getter? load_session : Bool?
+
+      @[JSON::Field(key: "promptCapabilities", emit_null: false)]
+      getter prompt_capabilities : PromptCapabilities?
+
+      @[JSON::Field(key: "mcpCapabilities", emit_null: false)]
+      getter mcp_capabilities : MCPCapabilities?
+
+      @[JSON::Field(key: "sessionCapabilities", emit_null: false)]
+      getter session_capabilities : SessionCapabilities?
+
+      def initialize(
+        @load_session : Bool? = nil,
+        @prompt_capabilities : PromptCapabilities? = nil,
+        @mcp_capabilities : MCPCapabilities? = nil,
+        @session_capabilities : SessionCapabilities? = nil,
+      )
+      end
+    end
+
+    # --- Initialize & Auth ---
 
     struct InitializeParams
       include JSON::Serializable
@@ -40,7 +211,7 @@ module ACP
       getter protocol_version : Int32
 
       @[JSON::Field(key: "clientCapabilities")]
-      getter client_capabilities : Hash(String, JSON::Any)
+      getter client_capabilities : ClientCapabilities
 
       @[JSON::Field(key: "clientInfo")]
       getter client_info : ClientInfo
@@ -48,7 +219,7 @@ module ACP
       def initialize(
         @client_info : ClientInfo,
         @protocol_version : Int32 = ACP::PROTOCOL_VERSION,
-        @client_capabilities : Hash(String, JSON::Any) = {} of String => JSON::Any,
+        @client_capabilities : ClientCapabilities = ClientCapabilities.new,
       )
       end
     end
@@ -84,7 +255,10 @@ module ACP
       @[JSON::Field(key: "protocolVersion")]
       getter protocol_version : Int32?
 
-      @[JSON::Field(key: "agentInfo")]
+      @[JSON::Field(key: "agentCapabilities", emit_null: false)]
+      getter agent_capabilities : AgentCapabilities?
+
+      @[JSON::Field(key: "agentInfo", emit_null: false)]
       getter agent_info : AgentInfo?
 
       @[JSON::Field(key: "authMethods", emit_null: false)]
@@ -94,6 +268,7 @@ module ACP
         @protocol_version : Int32? = nil,
         @agent_info : AgentInfo? = nil,
         @auth_methods : Array(AuthMethod)? = nil,
+        @agent_capabilities : AgentCapabilities? = nil,
       )
       end
     end
@@ -115,25 +290,7 @@ module ACP
       end
     end
 
-    struct SessionNewParams
-      include JSON::Serializable
-
-      getter cwd : String
-
-      @[JSON::Field(key: "mcpServers")]
-      getter mcp_servers : Array(MCPServerEntry)
-
-      @[JSON::Field(emit_null: false)]
-      getter model : String?
-
-      def initialize(
-        @cwd : String,
-        @mcp_servers : Array(MCPServerEntry) = [] of MCPServerEntry,
-        model : String? = nil,
-      )
-        @model = (model && !model.strip.empty?) ? model : nil
-      end
-    end
+    # --- Session Models, Modes, and Config Options ---
 
     struct SessionModelEntry
       include JSON::Serializable
@@ -163,6 +320,35 @@ module ACP
       def initialize(
         @available_models : Array(SessionModelEntry) = [] of SessionModelEntry,
         @current_model_id : String? = nil,
+      )
+      end
+    end
+
+    struct SessionModeEntry
+      include JSON::Serializable
+
+      getter id : String
+      getter name : String
+
+      @[JSON::Field(emit_null: false)]
+      getter description : String?
+
+      def initialize(@id : String, @name : String = @id, @description : String? = nil)
+      end
+    end
+
+    struct SessionModesState
+      include JSON::Serializable
+
+      @[JSON::Field(key: "currentModeId", emit_null: false)]
+      getter current_mode_id : String?
+
+      @[JSON::Field(key: "availableModes")]
+      getter available_modes : Array(SessionModeEntry) = [] of SessionModeEntry
+
+      def initialize(
+        @available_modes : Array(SessionModeEntry) = [] of SessionModeEntry,
+        @current_mode_id : String? = nil,
       )
       end
     end
@@ -198,39 +384,33 @@ module ACP
       end
     end
 
-    struct SessionNewResult
-      include JSON::Serializable
-
-      @[JSON::Field(key: "sessionId")]
-      getter session_id : String
-
-      @[JSON::Field(emit_null: false)]
-      getter models : SessionModelsState?
-
-      @[JSON::Field(key: "configOptions", emit_null: false)]
-      getter config_options : Array(SessionConfigOption)?
-
-      def initialize(
-        @session_id : String,
-        @models : SessionModelsState? = nil,
-        @config_options : Array(SessionConfigOption)? = nil,
-      )
-      end
-
-      # Extracts available models from either ACP `configOptions` (category `"model"`)
-      # or the legacy `models.availableModels` field.
+    # Shared helper module for extracting models, modes, and thought levels from session responses.
+    module SessionStateExtractors
       def extract_models : Array(ModelInfo)
         from_config = extract_models_from_config_options
         return from_config unless from_config.empty?
         extract_models_from_legacy_field
       end
 
-      # Returns the `configOptions` ID for the reasoning / `thought_level` selector, if advertised.
+      def extract_modes : Array(ModeInfo)
+        state = @modes
+        return [] of ModeInfo unless state
+
+        current = state.current_mode_id
+        state.available_modes.map do |entry|
+          ModeInfo.new(
+            id: entry.id,
+            name: entry.name,
+            description: entry.description,
+            current: entry.id == current
+          )
+        end
+      end
+
       def thought_level_config_id : String?
         find_thought_level_option.try(&.id)
       end
 
-      # Extracts available reasoning / `thought_level` choices from `configOptions`.
       def extract_thought_levels : Array(ConfigChoice)
         opt = find_thought_level_option
         return [] of ConfigChoice unless opt
@@ -285,15 +465,15 @@ module ACP
         result = [] of ModelInfo
         raw_choices.each do |entry|
           if group_opts = entry["options"]?.try(&.as_a?)
-            group_opts.each { |choice| append_choice(result, choice, current) }
+            group_opts.each { |choice| append_model_choice(result, choice, current) }
           else
-            append_choice(result, entry, current)
+            append_model_choice(result, entry, current)
           end
         end
         result
       end
 
-      private def append_choice(result : Array(ModelInfo), choice : JSON::Any, current : String?) : Nil
+      private def append_model_choice(result : Array(ModelInfo), choice : JSON::Any, current : String?) : Nil
         val = choice["value"]?.try(&.as_s?)
         return if val.nil? || val.empty?
 
@@ -321,17 +501,348 @@ module ACP
       end
     end
 
+    # --- Session Lifecycle ---
+
+    struct SessionNewParams
+      include JSON::Serializable
+
+      getter cwd : String
+
+      @[JSON::Field(key: "mcpServers")]
+      getter mcp_servers : Array(MCPServerEntry)
+
+      @[JSON::Field(emit_null: false)]
+      getter model : String?
+
+      def initialize(
+        @cwd : String,
+        @mcp_servers : Array(MCPServerEntry) = [] of MCPServerEntry,
+        model : String? = nil,
+      )
+        @model = (model && !model.strip.empty?) ? model : nil
+      end
+    end
+
+    struct SessionNewResult
+      include JSON::Serializable
+      include SessionStateExtractors
+
+      @[JSON::Field(key: "sessionId")]
+      getter session_id : String
+
+      @[JSON::Field(emit_null: false)]
+      getter models : SessionModelsState?
+
+      @[JSON::Field(emit_null: false)]
+      getter modes : SessionModesState?
+
+      @[JSON::Field(key: "configOptions", emit_null: false)]
+      getter config_options : Array(SessionConfigOption)?
+
+      def initialize(
+        @session_id : String,
+        @models : SessionModelsState? = nil,
+        @config_options : Array(SessionConfigOption)? = nil,
+        @modes : SessionModesState? = nil,
+      )
+      end
+    end
+
+    struct SessionLoadParams
+      include JSON::Serializable
+
+      @[JSON::Field(key: "sessionId")]
+      getter session_id : String
+
+      getter cwd : String
+
+      @[JSON::Field(key: "mcpServers")]
+      getter mcp_servers : Array(MCPServerEntry) = [] of MCPServerEntry
+
+      def initialize(
+        @session_id : String,
+        @cwd : String,
+        @mcp_servers : Array(MCPServerEntry) = [] of MCPServerEntry,
+      )
+      end
+    end
+
+    struct SessionLoadResult
+      include JSON::Serializable
+      include SessionStateExtractors
+
+      @[JSON::Field(emit_null: false)]
+      getter models : SessionModelsState?
+
+      @[JSON::Field(emit_null: false)]
+      getter modes : SessionModesState?
+
+      @[JSON::Field(key: "configOptions", emit_null: false)]
+      getter config_options : Array(SessionConfigOption)?
+
+      def initialize(
+        @models : SessionModelsState? = nil,
+        @modes : SessionModesState? = nil,
+        @config_options : Array(SessionConfigOption)? = nil,
+      )
+      end
+    end
+
+    struct SessionSetModeParams
+      include JSON::Serializable
+
+      @[JSON::Field(key: "sessionId")]
+      getter session_id : String
+
+      @[JSON::Field(key: "modeId")]
+      getter mode_id : String
+
+      def initialize(@session_id : String, @mode_id : String)
+      end
+    end
+
+    struct SessionSetModeResult
+      include JSON::Serializable
+
+      def initialize
+      end
+    end
+
+    struct SessionListParams
+      include JSON::Serializable
+
+      @[JSON::Field(emit_null: false)]
+      getter cwd : String?
+
+      @[JSON::Field(emit_null: false)]
+      getter cursor : String?
+
+      def initialize(@cwd : String? = nil, @cursor : String? = nil)
+      end
+    end
+
+    struct SessionSummary
+      include JSON::Serializable
+
+      @[JSON::Field(key: "sessionId")]
+      getter session_id : String
+
+      getter cwd : String
+
+      @[JSON::Field(emit_null: false)]
+      getter title : String?
+
+      @[JSON::Field(key: "updatedAt", emit_null: false)]
+      getter updated_at : String?
+
+      def initialize(
+        @session_id : String,
+        @cwd : String,
+        @title : String? = nil,
+        @updated_at : String? = nil,
+      )
+      end
+    end
+
+    struct SessionListResult
+      include JSON::Serializable
+
+      getter sessions : Array(SessionSummary) = [] of SessionSummary
+
+      @[JSON::Field(key: "nextCursor", emit_null: false)]
+      getter next_cursor : String?
+
+      def initialize(@sessions : Array(SessionSummary) = [] of SessionSummary, @next_cursor : String? = nil)
+      end
+    end
+
+    struct SessionResumeParams
+      include JSON::Serializable
+
+      @[JSON::Field(key: "sessionId")]
+      getter session_id : String
+
+      getter cwd : String
+
+      @[JSON::Field(key: "mcpServers")]
+      getter mcp_servers : Array(MCPServerEntry) = [] of MCPServerEntry
+
+      def initialize(
+        @session_id : String,
+        @cwd : String,
+        @mcp_servers : Array(MCPServerEntry) = [] of MCPServerEntry,
+      )
+      end
+    end
+
+    struct SessionResumeResult
+      include JSON::Serializable
+      include SessionStateExtractors
+
+      @[JSON::Field(emit_null: false)]
+      getter models : SessionModelsState?
+
+      @[JSON::Field(emit_null: false)]
+      getter modes : SessionModesState?
+
+      @[JSON::Field(key: "configOptions", emit_null: false)]
+      getter config_options : Array(SessionConfigOption)?
+
+      def initialize(
+        @models : SessionModelsState? = nil,
+        @modes : SessionModesState? = nil,
+        @config_options : Array(SessionConfigOption)? = nil,
+      )
+      end
+    end
+
+    struct SessionForkParams
+      include JSON::Serializable
+
+      @[JSON::Field(key: "sessionId")]
+      getter session_id : String
+
+      getter cwd : String
+
+      @[JSON::Field(key: "mcpServers")]
+      getter mcp_servers : Array(MCPServerEntry) = [] of MCPServerEntry
+
+      def initialize(
+        @session_id : String,
+        @cwd : String,
+        @mcp_servers : Array(MCPServerEntry) = [] of MCPServerEntry,
+      )
+      end
+    end
+
+    struct SessionForkResult
+      include JSON::Serializable
+      include SessionStateExtractors
+
+      @[JSON::Field(key: "sessionId")]
+      getter session_id : String
+
+      @[JSON::Field(emit_null: false)]
+      getter models : SessionModelsState?
+
+      @[JSON::Field(emit_null: false)]
+      getter modes : SessionModesState?
+
+      @[JSON::Field(key: "configOptions", emit_null: false)]
+      getter config_options : Array(SessionConfigOption)?
+
+      def initialize(
+        @session_id : String,
+        @models : SessionModelsState? = nil,
+        @modes : SessionModesState? = nil,
+        @config_options : Array(SessionConfigOption)? = nil,
+      )
+      end
+    end
+
+    struct SessionCloseParams
+      include JSON::Serializable
+
+      @[JSON::Field(key: "sessionId")]
+      getter session_id : String
+
+      def initialize(@session_id : String)
+      end
+    end
+
+    struct SessionCloseResult
+      include JSON::Serializable
+
+      def initialize
+      end
+    end
+
+    # --- Content Blocks & Prompts ---
+
+    struct EmbeddedResource
+      include JSON::Serializable
+
+      getter uri : String
+
+      @[JSON::Field(key: "mimeType", emit_null: false)]
+      getter mime_type : String?
+
+      @[JSON::Field(emit_null: false)]
+      getter text : String?
+
+      @[JSON::Field(emit_null: false)]
+      getter blob : String?
+
+      def initialize(
+        @uri : String,
+        @text : String? = nil,
+        @mime_type : String? = nil,
+        @blob : String? = nil,
+      )
+      end
+    end
+
     struct PromptContent
       include JSON::Serializable
 
       getter type : String
-      getter text : String
 
-      def initialize(@type : String, @text : String)
+      @[JSON::Field(emit_null: false)]
+      getter text : String?
+
+      @[JSON::Field(emit_null: false)]
+      getter data : String?
+
+      @[JSON::Field(key: "mimeType", emit_null: false)]
+      getter mime_type : String?
+
+      @[JSON::Field(emit_null: false)]
+      getter uri : String?
+
+      @[JSON::Field(emit_null: false)]
+      getter name : String?
+
+      @[JSON::Field(emit_null: false)]
+      getter description : String?
+
+      @[JSON::Field(emit_null: false)]
+      getter resource : EmbeddedResource?
+
+      def initialize(
+        @type : String,
+        @text : String? = nil,
+        @data : String? = nil,
+        @mime_type : String? = nil,
+        @uri : String? = nil,
+        @name : String? = nil,
+        @description : String? = nil,
+        @resource : EmbeddedResource? = nil,
+      )
       end
 
       def self.text(value : String) : self
-        new("text", value)
+        new(type: "text", text: value)
+      end
+
+      def self.image(data : String, mime_type : String = "image/png") : self
+        new(type: "image", data: data, mime_type: mime_type)
+      end
+
+      def self.audio(data : String, mime_type : String = "audio/wav") : self
+        new(type: "audio", data: data, mime_type: mime_type)
+      end
+
+      def self.resource_link(
+        uri : String,
+        name : String,
+        mime_type : String? = nil,
+        description : String? = nil,
+      ) : self
+        new(type: "resource_link", uri: uri, name: name, mime_type: mime_type, description: description)
+      end
+
+      def self.resource(uri : String, text : String, mime_type : String? = nil) : self
+        new(type: "resource", resource: EmbeddedResource.new(uri: uri, text: text, mime_type: mime_type))
       end
     end
 
@@ -357,6 +868,8 @@ module ACP
       end
     end
 
+    # --- Permissions ---
+
     struct PermissionOption
       include JSON::Serializable
 
@@ -365,7 +878,10 @@ module ACP
 
       getter kind : String?
 
-      def initialize(@option_id : String, @kind : String? = nil)
+      @[JSON::Field(emit_null: false)]
+      getter name : String?
+
+      def initialize(@option_id : String, @kind : String? = nil, @name : String? = nil)
       end
     end
 
@@ -426,13 +942,62 @@ module ACP
       end
     end
 
+    # --- Session Updates ---
+
     struct SessionUpdateContent
       include JSON::Serializable
 
       getter type : String?
       getter text : String?
 
-      def initialize(@type : String? = nil, @text : String? = nil)
+      @[JSON::Field(emit_null: false)]
+      getter data : String?
+
+      @[JSON::Field(key: "mimeType", emit_null: false)]
+      getter mime_type : String?
+
+      def initialize(
+        @type : String? = nil,
+        @text : String? = nil,
+        @data : String? = nil,
+        @mime_type : String? = nil,
+      )
+      end
+    end
+
+    struct PlanEntry
+      include JSON::Serializable
+
+      getter content : String
+      getter priority : String
+      getter status : String
+
+      def initialize(@content : String, @priority : String = "medium", @status : String = "pending")
+      end
+    end
+
+    struct AvailableCommand
+      include JSON::Serializable
+
+      getter name : String
+      getter description : String
+
+      @[JSON::Field(emit_null: false)]
+      getter input : JSON::Any?
+
+      def initialize(@name : String, @description : String, @input : JSON::Any? = nil)
+      end
+    end
+
+    struct ToolCallLocation
+      include JSON::Serializable
+
+      getter path : String
+
+      @[JSON::Field(emit_null: false)]
+      getter line : Int32?
+
+      def initialize(@path : String, @line : Int32? = nil)
       end
     end
 
@@ -442,13 +1007,41 @@ module ACP
       @[JSON::Field(key: "sessionUpdate")]
       getter session_update : String
 
+      @[JSON::Field(emit_null: false)]
       getter content : SessionUpdateContent?
+
+      @[JSON::Field(emit_null: false)]
       getter title : String?
 
-      @[JSON::Field(key: "toolCallId")]
+      @[JSON::Field(key: "toolCallId", emit_null: false)]
       getter tool_call_id : String?
 
+      @[JSON::Field(emit_null: false)]
+      getter kind : String?
+
+      @[JSON::Field(emit_null: false)]
       getter status : String?
+
+      @[JSON::Field(key: "rawInput", emit_null: false)]
+      getter raw_input : JSON::Any?
+
+      @[JSON::Field(key: "rawOutput", emit_null: false)]
+      getter raw_output : JSON::Any?
+
+      @[JSON::Field(emit_null: false)]
+      getter locations : Array(ToolCallLocation)?
+
+      @[JSON::Field(emit_null: false)]
+      getter entries : Array(PlanEntry)?
+
+      @[JSON::Field(key: "availableCommands", emit_null: false)]
+      getter available_commands : Array(AvailableCommand)?
+
+      @[JSON::Field(key: "currentModeId", emit_null: false)]
+      getter current_mode_id : String?
+
+      @[JSON::Field(key: "configOptions", emit_null: false)]
+      getter config_options : Array(SessionConfigOption)?
 
       def initialize(
         @session_update : String,
@@ -456,6 +1049,14 @@ module ACP
         @title : String? = nil,
         @tool_call_id : String? = nil,
         @status : String? = nil,
+        @kind : String? = nil,
+        @raw_input : JSON::Any? = nil,
+        @raw_output : JSON::Any? = nil,
+        @locations : Array(ToolCallLocation)? = nil,
+        @entries : Array(PlanEntry)? = nil,
+        @available_commands : Array(AvailableCommand)? = nil,
+        @current_mode_id : String? = nil,
+        @config_options : Array(SessionConfigOption)? = nil,
       )
       end
     end
@@ -511,11 +1112,17 @@ module ACP
     INITIALIZE        = JSON::RPC::Method(InitializeParams, InitializeResult).new("initialize")
     AUTHENTICATE      = JSON::RPC::Method(AuthenticateParams, AuthenticateResult).new("authenticate")
     SESSION_NEW       = JSON::RPC::Method(SessionNewParams, SessionNewResult).new("session/new")
+    SESSION_LOAD      = JSON::RPC::Method(SessionLoadParams, SessionLoadResult).new("session/load")
     SESSION_PROMPT    = JSON::RPC::Method(SessionPromptParams, SessionPromptResult).new("session/prompt")
+    SESSION_SET_MODE  = JSON::RPC::Method(SessionSetModeParams, SessionSetModeResult).new("session/set_mode")
     SET_CONFIG_OPTION = JSON::RPC::Method(SetConfigOptionParams, SetConfigOptionResult).new("session/set_config_option")
+    SESSION_LIST      = JSON::RPC::Method(SessionListParams, SessionListResult).new("session/list")
+    SESSION_RESUME    = JSON::RPC::Method(SessionResumeParams, SessionResumeResult).new("session/resume")
+    SESSION_FORK      = JSON::RPC::Method(SessionForkParams, SessionForkResult).new("session/fork")
+    SESSION_CLOSE     = JSON::RPC::Method(SessionCloseParams, SessionCloseResult).new("session/close")
     SESSION_CANCEL    = JSON::RPC::NotificationSpec(SessionCancelParams).new("session/cancel")
 
-    # Agent -> Client reverse request & streaming notification
+    # Agent -> Client reverse requests & streaming notifications
     REQUEST_PERMISSION = JSON::RPC::Method(PermissionRequestParams, PermissionResponseResult).new("session/request_permission")
     SESSION_UPDATE     = JSON::RPC::NotificationSpec(SessionUpdateParams).new("session/update")
   end

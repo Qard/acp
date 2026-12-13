@@ -1,6 +1,7 @@
 require "json-rpc"
 require "llm-tool"
 require "./protocol"
+require "./protocol_services"
 
 module ACP
   # Represents an active ACP session on the server (agent) side.
@@ -13,6 +14,7 @@ module ACP
     getter cwd : String
     getter mcp_servers : Array(Protocol::MCPServerEntry)
     getter model : String?
+    property mode : String?
     property reasoning_level : String?
     getter connection : JSON::RPC::Connection
 
@@ -25,6 +27,7 @@ module ACP
       @connection : JSON::RPC::Connection,
       @mcp_servers : Array(Protocol::MCPServerEntry) = [] of Protocol::MCPServerEntry,
       @model : String? = nil,
+      @mode : String? = nil,
       @reasoning_level : String? = nil,
     )
     end
@@ -70,6 +73,37 @@ module ACP
           content: Protocol::SessionUpdateContent.new(type: "text", text: text)
         )
       )
+    end
+
+    # Streams a `user_message_chunk` (typically used when replaying history during `session/load`).
+    def send_user_text(text : String) : Nil
+      send_update(
+        Protocol::SessionUpdateData.new(
+          session_update: "user_message_chunk",
+          content: Protocol::SessionUpdateContent.new(type: "text", text: text)
+        )
+      )
+    end
+
+    # Streams a structured `plan` update to the client.
+    def send_plan(entries : Array(Protocol::PlanEntry)) : Nil
+      send_update(Protocol::SessionUpdateData.new(session_update: "plan", entries: entries))
+    end
+
+    # Streams an `available_commands_update` notification to the client.
+    def send_available_commands(commands : Array(Protocol::AvailableCommand)) : Nil
+      send_update(Protocol::SessionUpdateData.new(session_update: "available_commands_update", available_commands: commands))
+    end
+
+    # Streams a `current_mode_update` notification to the client.
+    def send_mode_update(mode_id : String) : Nil
+      @mode = mode_id
+      send_update(Protocol::SessionUpdateData.new(session_update: "current_mode_update", current_mode_id: mode_id))
+    end
+
+    # Streams a `config_option_update` notification to the client.
+    def send_config_options_update(options : Array(Protocol::SessionConfigOption)) : Nil
+      send_update(Protocol::SessionUpdateData.new(session_update: "config_option_update", config_options: options))
     end
 
     # Emits a `tool_call` notification to the client.
@@ -163,6 +197,65 @@ module ACP
     ) : Protocol::PermissionResponseResult
       params = Protocol::PermissionRequestParams.new(options: options, session_id: @id)
       @connection.call(Protocol::REQUEST_PERMISSION, params, timeout: timeout)
+    end
+
+    # Reverse `fs/read_text_file` call to the client workspace.
+    def read_text_file(
+      path : String,
+      *,
+      line : Int32? = nil,
+      limit : Int32? = nil,
+      timeout : Time::Span? = nil,
+    ) : String
+      params = Protocol::FSReadTextFileParams.new(session_id: @id, path: path, line: line, limit: limit)
+      @connection.call(Protocol::FS_READ_TEXT_FILE, params, timeout: timeout).content
+    end
+
+    # Reverse `fs/write_text_file` call to the client workspace.
+    def write_text_file(path : String, content : String, *, timeout : Time::Span? = nil) : Nil
+      params = Protocol::FSWriteTextFileParams.new(session_id: @id, path: path, content: content)
+      @connection.call(Protocol::FS_WRITE_TEXT_FILE, params, timeout: timeout)
+    end
+
+    # Reverse `terminal/create` call to spawn a managed command in the client.
+    def create_terminal(
+      command : String,
+      args : Array(String)? = nil,
+      *,
+      env : Array(Protocol::EnvVar)? = nil,
+      cwd : String? = nil,
+      output_byte_limit : Int64? = nil,
+      timeout : Time::Span? = nil,
+    ) : String
+      params = Protocol::TerminalCreateParams.new(
+        session_id: @id,
+        command: command,
+        args: args,
+        env: env,
+        cwd: cwd,
+        output_byte_limit: output_byte_limit
+      )
+      @connection.call(Protocol::TERMINAL_CREATE, params, timeout: timeout).terminal_id
+    end
+
+    # Reverse `terminal/output` call to read buffered terminal output.
+    def terminal_output(terminal_id : String, *, timeout : Time::Span? = nil) : Protocol::TerminalOutputResult
+      @connection.call(Protocol::TERMINAL_OUTPUT, Protocol::TerminalOutputParams.new(@id, terminal_id), timeout: timeout)
+    end
+
+    # Reverse `terminal/wait_for_exit` call to wait for a managed terminal process to finish.
+    def wait_for_terminal_exit(terminal_id : String, *, timeout : Time::Span? = nil) : Protocol::TerminalWaitForExitResult
+      @connection.call(Protocol::TERMINAL_WAIT_FOR_EXIT, Protocol::TerminalWaitForExitParams.new(@id, terminal_id), timeout: timeout)
+    end
+
+    # Reverse `terminal/kill` call to terminate a running command in a managed terminal.
+    def kill_terminal(terminal_id : String, *, timeout : Time::Span? = nil) : Nil
+      @connection.call(Protocol::TERMINAL_KILL, Protocol::TerminalKillParams.new(@id, terminal_id), timeout: timeout)
+    end
+
+    # Reverse `terminal/release` call to clean up a managed terminal.
+    def release_terminal(terminal_id : String, *, timeout : Time::Span? = nil) : Nil
+      @connection.call(Protocol::TERMINAL_RELEASE, Protocol::TerminalReleaseParams.new(@id, terminal_id), timeout: timeout)
     end
 
     private def next_tool_call_id : String

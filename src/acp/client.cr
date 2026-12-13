@@ -123,7 +123,8 @@ module ACP
         sess_res = open_session(conn, init_res, Protocol::SessionNewParams.new(cwd: work_dir))
         SessionOptions.new(
           models: sess_res.extract_models,
-          thought_levels: sess_res.extract_thought_levels
+          thought_levels: sess_res.extract_thought_levels,
+          modes: sess_res.extract_modes
         )
       ensure
         conn.close
@@ -341,6 +342,65 @@ module ACP
         progress: progress,
         permission_handler: permission_handler
       )
+    end
+
+    # Opens a persistent `ClientSession` over any `JSON::RPC::Transport` (and runs `initialize` + optional `authenticate`).
+    def connect_transport(
+      transport : JSON::RPC::Transport,
+      *,
+      permission_handler : PermissionHandler? = nil,
+      fs_handler : FSHandler? = nil,
+      terminal_manager : TerminalManager? = nil,
+    ) : ClientSession
+      session = ClientSession.new(
+        transport,
+        client_info: @client_info,
+        permission_handler: permission_handler,
+        fs_handler: fs_handler,
+        terminal_manager: terminal_manager
+      )
+      session.initialize_agent
+      if method_id = @auth_method
+        trimmed = method_id.strip
+        session.authenticate(trimmed) unless trimmed.empty?
+      end
+      session
+    end
+
+    # Spawns the local ACP adapter and returns a persistent, initialized `ClientSession`.
+    # Call `session.close` when finished to terminate the subprocess cleanly.
+    def connect(
+      work_dir : String = Dir.current,
+      *,
+      permission_handler : PermissionHandler? = nil,
+      fs_handler : FSHandler? = nil,
+      terminal_manager : TerminalManager? = nil,
+    ) : ClientSession
+      in_r, in_w = IO.pipe
+      out_r, out_w = IO.pipe
+      stderr_buf = IO::Memory.new
+      proc = spawn_adapter(work_dir, in_r, out_w, stderr_buf)
+
+      session = ClientSession.new(
+        JSON::RPC::Transports::Line.new(out_r, in_w),
+        client_info: @client_info,
+        permission_handler: permission_handler,
+        fs_handler: fs_handler,
+        terminal_manager: terminal_manager,
+        process: proc,
+        extra_ios: [in_w, out_r] of IO
+      )
+      begin
+        session.initialize_agent
+        if method_id = @auth_method
+          trimmed = method_id.strip
+          session.authenticate(trimmed) unless trimmed.empty?
+        end
+        session
+      rescue ex
+        session.close
+        raise ex
+      end
     end
 
     # Spawns the local ACP adapter subprocess, runs the session, and terminates cleanly.

@@ -10,8 +10,8 @@ module ACP
   # Agent Client Protocol (ACP) JSON-RPC 2.0 server hosting an `ACP::Agent`.
   #
   # Backed by `JSON::RPC::Connection` so the agent can stream `session/update`
-  # notifications and issue reverse `session/request_permission` requests while
-  # handling `session/prompt`.
+  # notifications and issue reverse `session/request_permission`, `fs/*`, and
+  # `terminal/*` requests while handling `session/prompt`.
   class Server
     getter agent : Agent
 
@@ -26,63 +26,8 @@ module ACP
       sessions = Hash(String, Session).new
       sessions_mutex = Mutex.new
 
-      conn.handle(Protocol::INITIALIZE) do |params|
-        @agent.on_initialize(params)
-      end
-
-      conn.handle(Protocol::AUTHENTICATE) do |params|
-        @agent.on_authenticate(params.method_id)
-        Protocol::AuthenticateResult.new
-      end
-
-      conn.handle(Protocol::SESSION_NEW) do |params|
-        session_id = "sess-#{@next_session_id.add(1_i64) + 1_i64}"
-        active_model = params.model || @agent.default_model
-        active_level = @agent.default_thought_level
-        session = Session.new(
-          id: session_id,
-          cwd: params.cwd,
-          connection: conn,
-          mcp_servers: params.mcp_servers,
-          model: active_model,
-          reasoning_level: active_level
-        )
-        sessions_mutex.synchronize { sessions[session_id] = session }
-        @agent.on_session_new(session)
-        build_session_new_result(session_id, active_model, active_level)
-      end
-
-      conn.handle(Protocol::SET_CONFIG_OPTION) do |params|
-        session = sessions_mutex.synchronize { sessions[params.session_id]? }
-        unless session
-          raise JSON::RPC::InvalidParamsError.new("Unknown ACP session: #{params.session_id}")
-        end
-
-        if params.config_id == "thought_level" || params.config_id == "reasoning" || params.config_id == "reasoning_effort"
-          session.reasoning_level = params.value
-        end
-        @agent.on_config_option(session, params.config_id, params.value)
-        Protocol::SetConfigOptionResult.new(config_options: build_config_options(session.model, session.reasoning_level))
-      end
-
-      conn.handle(Protocol::SESSION_PROMPT) do |params|
-        session = sessions_mutex.synchronize { sessions[params.session_id]? }
-        unless session
-          raise JSON::RPC::InvalidParamsError.new("Unknown ACP session: #{params.session_id}")
-        end
-
-        session.reset_cancellation
-        outcome = @agent.prompt(session, params.prompt)
-        stop_reason = outcome.is_a?(StopReason) ? outcome.to_wire : outcome
-        Protocol::SessionPromptResult.new(stop_reason: stop_reason)
-      end
-
-      conn.on(Protocol::SESSION_CANCEL) do |params|
-        if session = sessions_mutex.synchronize { sessions[params.session_id]? }
-          session.cancel
-          @agent.on_cancel(session)
-        end
-      end
+      register_lifecycle_handlers(conn, sessions, sessions_mutex)
+      register_session_handlers(conn, sessions, sessions_mutex)
 
       conn.run
     ensure
@@ -94,27 +39,185 @@ module ACP
       serve(JSON::RPC::Transports::Line.new(input, output))
     end
 
-    private def build_session_new_result(
-      session_id : String,
-      active_model : String?,
-      active_level : String?,
-    ) : Protocol::SessionNewResult
-      models = @agent.available_models
-      legacy_state = if models.empty?
-                       nil
-                     else
-                       current = active_model || @agent.default_model
-                       legacy_entries = models.map do |info|
-                         Protocol::SessionModelEntry.new(model_id: info.id, name: info.name, description: info.description)
-                       end
-                       Protocol::SessionModelsState.new(available_models: legacy_entries, current_model_id: current)
-                     end
+    private def register_lifecycle_handlers(
+      conn : JSON::RPC::Connection,
+      sessions : Hash(String, Session),
+      sessions_mutex : Mutex,
+    ) : Nil
+      conn.handle(Protocol::INITIALIZE) { |params| @agent.on_initialize(params) }
 
-      config_opts = build_config_options(active_model, active_level)
+      conn.handle(Protocol::AUTHENTICATE) do |params|
+        @agent.on_authenticate(params.method_id)
+        Protocol::AuthenticateResult.new
+      end
+
+      conn.handle(Protocol::SESSION_NEW) do |params|
+        session_id = next_session_id
+        session = create_session(session_id, params.cwd, conn, params.mcp_servers, params.model)
+        sessions_mutex.synchronize { sessions[session_id] = session }
+        @agent.on_session_new(session)
+        build_session_new_result(session)
+      end
+
+      conn.handle(Protocol::SESSION_LOAD) do |params|
+        session = sessions_mutex.synchronize { sessions[params.session_id]? }
+        unless session
+          session = create_session(params.session_id, params.cwd, conn, params.mcp_servers, nil)
+          sessions_mutex.synchronize { sessions[params.session_id] = session }
+        end
+        @agent.on_session_load(session)
+        Protocol::SessionLoadResult.new(
+          models: build_legacy_models(session.model),
+          modes: build_modes_state(session.mode),
+          config_options: build_config_options(session.model, session.reasoning_level)
+        )
+      end
+
+      conn.handle(Protocol::SESSION_LIST) do |params|
+        snapshot = sessions_mutex.synchronize { sessions.values }
+        @agent.on_session_list(params, snapshot)
+      end
+    end
+
+    private def register_session_handlers(
+      conn : JSON::RPC::Connection,
+      sessions : Hash(String, Session),
+      sessions_mutex : Mutex,
+    ) : Nil
+      conn.handle(Protocol::SESSION_PROMPT) do |params|
+        session = fetch_session(sessions, sessions_mutex, params.session_id)
+        session.reset_cancellation
+        outcome = @agent.prompt(session, params.prompt)
+        stop_reason = outcome.is_a?(StopReason) ? outcome.to_wire : outcome
+        Protocol::SessionPromptResult.new(stop_reason: stop_reason)
+      end
+
+      conn.handle(Protocol::SESSION_SET_MODE) do |params|
+        session = fetch_session(sessions, sessions_mutex, params.session_id)
+        session.mode = params.mode_id
+        @agent.on_set_mode(session, params.mode_id)
+        Protocol::SessionSetModeResult.new
+      end
+
+      conn.handle(Protocol::SET_CONFIG_OPTION) do |params|
+        session = fetch_session(sessions, sessions_mutex, params.session_id)
+        if params.config_id == "thought_level" || params.config_id == "reasoning" || params.config_id == "reasoning_effort"
+          session.reasoning_level = params.value
+        end
+        @agent.on_config_option(session, params.config_id, params.value)
+        Protocol::SetConfigOptionResult.new(config_options: build_config_options(session.model, session.reasoning_level))
+      end
+
+      conn.handle(Protocol::SESSION_RESUME) do |params|
+        session = fetch_session(sessions, sessions_mutex, params.session_id)
+        @agent.on_session_resume(session)
+        Protocol::SessionResumeResult.new(
+          models: build_legacy_models(session.model),
+          modes: build_modes_state(session.mode),
+          config_options: build_config_options(session.model, session.reasoning_level)
+        )
+      end
+
+      conn.handle(Protocol::SESSION_FORK) do |params|
+        source = fetch_session(sessions, sessions_mutex, params.session_id)
+        forked_id = next_session_id
+        forked = Session.new(
+          id: forked_id,
+          cwd: params.cwd,
+          connection: conn,
+          mcp_servers: params.mcp_servers.empty? ? source.mcp_servers : params.mcp_servers,
+          model: source.model,
+          mode: source.mode,
+          reasoning_level: source.reasoning_level
+        )
+        sessions_mutex.synchronize { sessions[forked_id] = forked }
+        @agent.on_session_fork(source, forked)
+        Protocol::SessionForkResult.new(
+          session_id: forked_id,
+          models: build_legacy_models(forked.model),
+          modes: build_modes_state(forked.mode),
+          config_options: build_config_options(forked.model, forked.reasoning_level)
+        )
+      end
+
+      conn.handle(Protocol::SESSION_CLOSE) do |params|
+        if session = sessions_mutex.synchronize { sessions.delete(params.session_id) }
+          @agent.on_session_close(session)
+        end
+        Protocol::SessionCloseResult.new
+      end
+
+      conn.on(Protocol::SESSION_CANCEL) do |params|
+        if session = sessions_mutex.synchronize { sessions[params.session_id]? }
+          session.cancel
+          @agent.on_cancel(session)
+        end
+      end
+    end
+
+    private def next_session_id : String
+      "sess-#{@next_session_id.add(1_i64) + 1_i64}"
+    end
+
+    private def create_session(
+      session_id : String,
+      cwd : String,
+      conn : JSON::RPC::Connection,
+      mcp_servers : Array(Protocol::MCPServerEntry),
+      requested_model : String?,
+    ) : Session
+      Session.new(
+        id: session_id,
+        cwd: cwd,
+        connection: conn,
+        mcp_servers: mcp_servers,
+        model: requested_model || @agent.default_model,
+        mode: @agent.default_mode,
+        reasoning_level: @agent.default_thought_level
+      )
+    end
+
+    private def fetch_session(
+      sessions : Hash(String, Session),
+      sessions_mutex : Mutex,
+      session_id : String,
+    ) : Session
+      sessions_mutex.synchronize { sessions[session_id]? } ||
+        raise JSON::RPC::InvalidParamsError.new("Unknown ACP session: #{session_id}")
+    end
+
+    private def build_session_new_result(session : Session) : Protocol::SessionNewResult
       Protocol::SessionNewResult.new(
-        session_id: session_id,
-        models: legacy_state,
-        config_options: config_opts
+        session_id: session.id,
+        models: build_legacy_models(session.model),
+        config_options: build_config_options(session.model, session.reasoning_level),
+        modes: build_modes_state(session.mode)
+      )
+    end
+
+    private def build_legacy_models(active_model : String?) : Protocol::SessionModelsState?
+      models = @agent.available_models
+      return nil if models.empty?
+
+      legacy_entries = models.map do |info|
+        Protocol::SessionModelEntry.new(model_id: info.id, name: info.name, description: info.description)
+      end
+      Protocol::SessionModelsState.new(
+        available_models: legacy_entries,
+        current_model_id: active_model || @agent.default_model
+      )
+    end
+
+    private def build_modes_state(active_mode : String?) : Protocol::SessionModesState?
+      modes = @agent.available_modes
+      return nil if modes.empty?
+
+      entries = modes.map do |info|
+        Protocol::SessionModeEntry.new(id: info.id, name: info.name, description: info.description)
+      end
+      Protocol::SessionModesState.new(
+        available_modes: entries,
+        current_mode_id: active_mode || @agent.default_mode
       )
     end
 
