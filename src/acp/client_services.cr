@@ -77,7 +77,7 @@ module ACP
           exit_info = if status.normal_exit?
                         Protocol::TerminalExitStatus.new(exit_code: status.exit_code)
                       else
-                        Protocol::TerminalExitStatus.new(signal: status.exit_signal.to_s)
+                        Protocol::TerminalExitStatus.new(signal: status.exit_signal?.try(&.to_s))
                       end
           @mutex.synchronize { @exit_status = exit_info }
           @done.send(exit_info) rescue nil
