@@ -23,6 +23,7 @@ module ACP
 
     @update_handlers = [] of UpdateHandler
     @permission_handler : PermissionHandler?
+    @fs_capabilities : Protocol::FSCapabilities?
     @process : Process?
     @extra_ios : Array(IO)
 
@@ -37,6 +38,7 @@ module ACP
       @extra_ios : Array(IO) = [] of IO,
     )
       @connection = JSON::RPC::Connection.new(transport)
+      @fs_capabilities = @fs_handler.try(&.fs_capabilities)
       register_reverse_handlers
       @connection.start
     end
@@ -49,9 +51,8 @@ module ACP
 
     # Builds `ClientCapabilities` matching the configured `fs_handler` and `terminal_manager`.
     def client_capabilities : Protocol::ClientCapabilities
-      fs_cap = @fs_handler ? Protocol::FSCapabilities.new(read_text_file: true, write_text_file: true) : nil
       term_cap = @terminal_manager ? true : nil
-      Protocol::ClientCapabilities.new(fs: fs_cap, terminal: term_cap)
+      Protocol::ClientCapabilities.new(fs: @fs_capabilities, terminal: term_cap)
     end
 
     def initialize_agent : Protocol::InitializeResult
@@ -168,7 +169,7 @@ module ACP
         if handler = @permission_handler
           handler.call(params)
         else
-          default_permission_decision(params)
+          params.reject
         end
       end
 
@@ -177,8 +178,12 @@ module ACP
       end
 
       if fs = @fs_handler
-        @connection.handle(Protocol::FS_READ_TEXT_FILE) { |params| fs.read_text_file(params) }
-        @connection.handle(Protocol::FS_WRITE_TEXT_FILE) { |params| fs.write_text_file(params) }
+        if @fs_capabilities.try(&.read_text_file?)
+          @connection.handle(Protocol::FS_READ_TEXT_FILE) { |params| fs.read_text_file(params) }
+        end
+        if @fs_capabilities.try(&.write_text_file?)
+          @connection.handle(Protocol::FS_WRITE_TEXT_FILE) { |params| fs.write_text_file(params) }
+        end
       end
 
       if term = @terminal_manager
@@ -188,19 +193,6 @@ module ACP
         @connection.handle(Protocol::TERMINAL_KILL) { |params| term.kill(params) }
         @connection.handle(Protocol::TERMINAL_RELEASE) { |params| term.release(params) }
       end
-    end
-
-    private def default_permission_decision(params : Protocol::PermissionRequestParams) : Protocol::PermissionResponseResult
-      chosen = params.options.find { |opt| opt.kind == "allow_always" } ||
-               params.options.find { |opt| opt.kind == "allow_once" } ||
-               params.options.first?
-
-      outcome = if opt = chosen
-                  Protocol::PermissionOutcome.selected(opt.option_id)
-                else
-                  Protocol::PermissionOutcome.cancelled
-                end
-      Protocol::PermissionResponseResult.new(outcome)
     end
 
     private def call_rpc(step : String, &)

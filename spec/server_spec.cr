@@ -21,7 +21,7 @@ class DemoAgent
       perm = session.request_permission([
         ACP::Protocol::PermissionOption.new("deny", kind: "reject_once"),
         ACP::Protocol::PermissionOption.new("allow", kind: "allow_once"),
-      ])
+      ], tool_call: ACP::Protocol::ToolCallUpdate.new("tool-1", title: "demo/search", kind: "search"))
       @last_permission = perm.option_id
       unless perm.selected?("allow")
         session.send_text("permission denied")
@@ -78,6 +78,10 @@ describe ACP::Server do
       user_prompt: "hello acp",
       work_dir: "/tmp/work",
       mcp_servers: [mcp_cfg],
+      permission_handler: ->(request : ACP::Protocol::PermissionRequestParams) do
+        request.tool_call.try(&.tool_call_id).should eq("tool-1")
+        ACP::Protocol::PermissionResponseResult.new(ACP::Protocol::PermissionOutcome.selected("allow"))
+      end,
       progress: ->(note : String, _tool : String?) { progress_notes << note; nil }
     )
 
@@ -134,7 +138,7 @@ describe ACP::Server do
     c2s_r.close
     s2c_w.close
 
-    res.text.should eq("Echo: via pipes")
+    res.text.should eq("permission denied")
   end
 
   it "supports cooperative cancellation via session/cancel and rejects unknown sessions" do
@@ -241,43 +245,47 @@ describe ACP::Server do
   end
 
   it "extracts models from grouped configOptions and legacy models.availableModels" do
-    grouped_json = %({
-      "sessionId": "s1",
-      "configOptions": [
-        {
-          "id": "models",
-          "name": "Model",
-          "category": "model",
-          "type": "select",
-          "currentValue": "claude-sonnet-4-5",
-          "options": [
-            {
-              "group": "anthropic",
-              "name": "Anthropic",
-              "options": [
-                {"value": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "description": "Balanced"}
-              ]
-            }
-          ]
-        }
-      ]
-    })
+    grouped_json = <<-JSON
+      {
+        "sessionId": "s1",
+        "configOptions": [
+          {
+            "id": "models",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": "claude-sonnet-4-5",
+            "options": [
+              {
+                "group": "anthropic",
+                "name": "Anthropic",
+                "options": [
+                  {"value": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "description": "Balanced"}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+      JSON
     grouped = ACP::Protocol::SessionNewResult.from_json(grouped_json).extract_models
     grouped.size.should eq(1)
     grouped.first.id.should eq("claude-sonnet-4-5")
     grouped.first.name.should eq("Claude Sonnet 4.5")
     grouped.first.current?.should be_true
 
-    legacy_json = %({
-      "sessionId": "s2",
-      "models": {
-        "currentModelId": "gpt-5-codex",
-        "availableModels": [
-          {"modelId": "gpt-5-codex", "name": "GPT-5 Codex", "description": "Coding model"},
-          {"modelId": "gpt-5-mini", "name": "GPT-5 Mini"}
-        ]
+    legacy_json = <<-JSON
+      {
+        "sessionId": "s2",
+        "models": {
+          "currentModelId": "gpt-5-codex",
+          "availableModels": [
+            {"modelId": "gpt-5-codex", "name": "GPT-5 Codex", "description": "Coding model"},
+            {"modelId": "gpt-5-mini", "name": "GPT-5 Mini"}
+          ]
+        }
       }
-    })
+      JSON
     legacy = ACP::Protocol::SessionNewResult.from_json(legacy_json).extract_models
     legacy.map(&.id).should eq(["gpt-5-codex", "gpt-5-mini"])
     legacy[0].current?.should be_true

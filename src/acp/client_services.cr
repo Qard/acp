@@ -4,6 +4,12 @@ require "./protocol_services"
 module ACP
   # Interface for handling reverse `fs/read_text_file` and `fs/write_text_file` requests from ACP agents.
   module FSHandler
+    # Handlers implementing both operations may opt out of either at connection
+    # setup. The client only registers methods it advertises.
+    def fs_capabilities : Protocol::FSCapabilities
+      Protocol::FSCapabilities.new(read_text_file: true, write_text_file: true)
+    end
+
     abstract def read_text_file(params : Protocol::FSReadTextFileParams) : Protocol::FSReadTextFileResult
     abstract def write_text_file(params : Protocol::FSWriteTextFileParams) : Protocol::FSWriteTextFileResult
   end
@@ -11,6 +17,13 @@ module ACP
   # Default filesystem handler reading and writing local files (with optional `line` / `limit` slicing).
   class LocalFSHandler
     include FSHandler
+
+    def initialize(*, @writable : Bool = false)
+    end
+
+    def fs_capabilities : Protocol::FSCapabilities
+      Protocol::FSCapabilities.new(read_text_file: true, write_text_file: @writable)
+    end
 
     def read_text_file(params : Protocol::FSReadTextFileParams) : Protocol::FSReadTextFileResult
       raise JSON::RPC::InvalidParamsError.new("File not found: #{params.path}") unless File.exists?(params.path)
@@ -35,6 +48,7 @@ module ACP
     end
 
     def write_text_file(params : Protocol::FSWriteTextFileParams) : Protocol::FSWriteTextFileResult
+      raise JSON::RPC::InvalidParamsError.new("Local file writes are disabled") unless @writable
       dir = File.dirname(params.path)
       Dir.mkdir_p(dir) unless Dir.exists?(dir)
       File.write(params.path, params.content)

@@ -48,7 +48,7 @@ module ACP
         id: "agy",
         label: "Agy",
         command: agy_bin,
-        args: ["acp", "--stdio", "--dangerously-skip-permissions"],
+        args: ["acp", "--stdio"],
         ready: !agy_bin.nil?,
         note: agy_bin ? "Local Antigravity / Gemini ACP server" : "Install `agy` CLI"
       )
