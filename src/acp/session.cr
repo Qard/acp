@@ -1,0 +1,120 @@
+require "json-rpc"
+require "./protocol"
+
+module ACP
+  # Represents an active ACP session on the server (agent) side.
+  #
+  # Provides typed helpers for streaming `session/update` notifications,
+  # requesting reverse `session/request_permission` approvals from the client,
+  # and checking cooperative cancellation triggered by `session/cancel`.
+  class Session
+    getter id : String
+    getter cwd : String
+    getter mcp_servers : Array(Protocol::MCPServerEntry)
+    getter model : String?
+    getter connection : JSON::RPC::Connection
+
+    @cancelled = Atomic(Bool).new(false)
+
+    def initialize(
+      @id : String,
+      @cwd : String,
+      @connection : JSON::RPC::Connection,
+      @mcp_servers : Array(Protocol::MCPServerEntry) = [] of Protocol::MCPServerEntry,
+      @model : String? = nil,
+    )
+    end
+
+    # Returns `true` if the client sent `session/cancel` for this session's current turn.
+    def cancelled? : Bool
+      @cancelled.get
+    end
+
+    # Marks this session as cancelled (called automatically on `session/cancel`).
+    def cancel : Nil
+      @cancelled.set(true)
+    end
+
+    # Clears the cancellation flag at the start of a new `session/prompt` turn.
+    def reset_cancellation : Nil
+      @cancelled.set(false)
+    end
+
+    # Sends an arbitrary `session/update` notification to the client.
+    def send_update(update : Protocol::SessionUpdateData) : Nil
+      @connection.notify(
+        Protocol::SESSION_UPDATE,
+        Protocol::SessionUpdateParams.new(update: update, session_id: @id)
+      )
+    end
+
+    # Streams an `agent_message_chunk` text fragment to the client.
+    def send_text(text : String) : Nil
+      send_update(
+        Protocol::SessionUpdateData.new(
+          session_update: "agent_message_chunk",
+          content: Protocol::SessionUpdateContent.new(type: "text", text: text)
+        )
+      )
+    end
+
+    # Streams an `agent_thought_chunk` reasoning fragment to the client.
+    def send_thought(text : String) : Nil
+      send_update(
+        Protocol::SessionUpdateData.new(
+          session_update: "agent_thought_chunk",
+          content: Protocol::SessionUpdateContent.new(type: "text", text: text)
+        )
+      )
+    end
+
+    # Emits a `tool_call` notification to the client.
+    def tool_call(tool_call_id : String, *, title : String? = nil, status : String = "running") : Nil
+      send_update(
+        Protocol::SessionUpdateData.new(
+          session_update: "tool_call",
+          tool_call_id: tool_call_id,
+          title: title || tool_call_id,
+          status: status
+        )
+      )
+    end
+
+    # Emits a `tool_call_update` notification to the client.
+    def tool_call_update(tool_call_id : String, *, title : String? = nil, status : String = "completed") : Nil
+      send_update(
+        Protocol::SessionUpdateData.new(
+          session_update: "tool_call_update",
+          tool_call_id: tool_call_id,
+          title: title || tool_call_id,
+          status: status
+        )
+      )
+    end
+
+    # Emits `tool_call` ("running"), yields to the block, and emits `tool_call_update`
+    # ("completed" on success, or "failed" if an exception is raised).
+    def tool_call(tool_call_id : String, *, title : String? = nil, &)
+      tool_call(tool_call_id, title: title, status: "running")
+      begin
+        result = yield
+        tool_call_update(tool_call_id, title: title, status: "completed")
+        result
+      rescue ex
+        tool_call_update(tool_call_id, title: title, status: "failed")
+        raise ex
+      end
+    end
+
+    # Sends a reverse `session/request_permission` JSON-RPC request to the client
+    # and awaits the client's typed decision.
+    def request_permission(
+      options : Array(Protocol::PermissionOption),
+      *,
+      timeout : Time::Span? = nil,
+    ) : Protocol::PermissionResponseResult
+      params = Protocol::PermissionRequestParams.new(options: options, session_id: @id)
+      @connection.call(Protocol::REQUEST_PERMISSION, params, timeout: timeout)
+    end
+  end
+end

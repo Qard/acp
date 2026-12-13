@@ -53,4 +53,17 @@ module ACP
     def initialize(@agent, @text, @model = nil, @tool_events = [] of Tuple(String, String))
     end
   end
+
+  # Standard ACP stop reasons returned at the end of a `session/prompt` turn.
+  enum StopReason
+    EndTurn
+    MaxTokens
+    MaxTurnRequests
+    Refusal
+    Cancelled
+
+    def to_wire : String
+      to_s.underscore
+    end
+  end
 end

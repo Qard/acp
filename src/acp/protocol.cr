@@ -193,6 +193,22 @@ module ACP
 
       def initialize(@outcome : PermissionOutcome)
       end
+
+      def selected? : Bool
+        @outcome.outcome == "selected"
+      end
+
+      def selected?(option_id : String) : Bool
+        selected? && @outcome.option_id == option_id
+      end
+
+      def cancelled? : Bool
+        @outcome.outcome == "cancelled"
+      end
+
+      def option_id : String?
+        @outcome.option_id
+      end
     end
 
     struct SessionUpdateContent
@@ -241,10 +257,21 @@ module ACP
       end
     end
 
-    # Client -> Agent methods
+    struct SessionCancelParams
+      include JSON::Serializable
+
+      @[JSON::Field(key: "sessionId")]
+      getter session_id : String
+
+      def initialize(@session_id : String)
+      end
+    end
+
+    # Client -> Agent methods & notifications
     INITIALIZE     = JSON::RPC::Method(InitializeParams, InitializeResult).new("initialize")
     SESSION_NEW    = JSON::RPC::Method(SessionNewParams, SessionNewResult).new("session/new")
     SESSION_PROMPT = JSON::RPC::Method(SessionPromptParams, SessionPromptResult).new("session/prompt")
+    SESSION_CANCEL = JSON::RPC::NotificationSpec(SessionCancelParams).new("session/cancel")
 
     # Agent -> Client reverse request & streaming notification
     REQUEST_PERMISSION = JSON::RPC::Method(PermissionRequestParams, PermissionResponseResult).new("session/request_permission")

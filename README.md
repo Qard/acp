@@ -1,10 +1,10 @@
 # acp
 
-General-purpose Agent Client Protocol (ACP) JSON-RPC 2.0 client and local agent registry for Crystal, built on [json-rpc](https://github.com/Qard/json-rpc).
+General-purpose Agent Client Protocol (ACP) JSON-RPC 2.0 client, server, and local agent registry for Crystal, built on [json-rpc](https://github.com/Qard/json-rpc).
 
-Supports `@agentclientprotocol/codex-acp`, `@agentclientprotocol/claude-agent-acp`, `agy acp --stdio`, and custom ACP adapters, with MCP server attachment, streaming tool events, and reverse permission handling.
+Supports `@agentclientprotocol/codex-acp`, `@agentclientprotocol/claude-agent-acp`, `agy acp --stdio`, custom ACP adapters, and building your own Crystal-native ACP agents.
 
-## Usage
+## Client Usage
 
 ```crystal
 require "acp"
@@ -18,4 +18,31 @@ result = client.run(
   work_dir: Dir.current
 )
 puts result.text
+```
+
+## Server (Agent) Usage
+
+```crystal
+require "acp"
+
+class MyAgent
+  include ACP::Agent
+
+  agent_info name: "my-agent", version: "0.1.0"
+
+  def prompt(session : ACP::Session, prompt : Array(ACP::Protocol::PromptContent)) : ACP::StopReason
+    session.tool_call("search-1", title: "Search codebase") do
+      perm = session.request_permission([
+        ACP::Protocol::PermissionOption.new("allow", kind: "allow_once"),
+        ACP::Protocol::PermissionOption.new("deny", kind: "reject_once"),
+      ])
+      return ACP::StopReason::Refusal unless perm.selected?("allow")
+    end
+
+    session.send_text("Received: #{prompt_text(prompt)}")
+    ACP::StopReason::EndTurn
+  end
+end
+
+ACP::Server.new(MyAgent.new).run_stdio
 ```
